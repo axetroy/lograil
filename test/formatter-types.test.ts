@@ -63,7 +63,12 @@ circularCause.cause = circularCause;
 
 async function render(value: unknown): Promise<{ line: string; json: string }> {
   const cap = new Capture();
-  const log = new Logger({ runtime: fixedRuntime, transports: [cap], level: 'debug' });
+  const log = new Logger({
+    runtime: fixedRuntime,
+    transports: [cap],
+    level: 'debug',
+    secure: false,
+  });
   log.info(value);
   await log.flush();
   const e = cap.entries[0];

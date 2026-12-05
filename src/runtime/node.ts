@@ -6,25 +6,10 @@ import { ClusterIpcTransport, registerClusterReceiver } from '../transport/clust
 import { WorkerIpcTransport } from '../transport/worker-ipc.js';
 import type { RuntimeAdapter } from './adapter.js';
 import { createProcessLifecycle } from './process-lifecycle.js';
-import { tmpdir } from '../shims/index.js';
+import { tmpdir, isNodeWorkerThread } from '../shims/index.js';
 import { basename } from '../shims/index.js';
 import { isClusterWorker } from '../shims/index.js';
 import { DEFAULT_FILE_CAPS } from './defaults.js';
-
-/**
- * Detect whether the current context is a Node worker_threads worker.
- * Uses `typeof` on `globalThis.parentPort` — safe in all environments.
- */
-function isNodeWorkerThread(): boolean {
-  try {
-    return (
-      typeof (globalThis as { parentPort?: { postMessage: unknown } }).parentPort?.postMessage ===
-      'function'
-    );
-  } catch {
-    return false;
-  }
-}
 
 export interface NodeRuntimeOptions {
   /** Application name; embedded in the log file name (required). */

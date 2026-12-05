@@ -1,5 +1,6 @@
 import type { LogEntry } from '../types.js';
 import { isEmptyRecord } from '../context/context.js';
+import { getRedactedError } from './processor.js';
 
 /**
  * A Formatter converts a structured {@link LogEntry} into a string (or any
@@ -180,7 +181,7 @@ export function createLineFormatter(): Formatter<string> {
     const scope = entry.scope ? ` [${entry.scope}]` : '';
     const ctx = isEmptyRecord(entry.context) ? '' : ` ${safeStringify(entry.context)}`;
     const meta = isEmptyRecord(entry.metadata) ? '' : ` ${safeStringify(entry.metadata)}`;
-    const err = entry.error ? `\n${formatErrorChain(entry.error)}` : '';
+    const err = entry.error ? `\n${formatErrorChain(getRedactedError(entry.error))}` : '';
     const args = entry.args.length ? ` ${entry.args.map((a) => safeStringify(a)).join(' ')}` : '';
     return `${entry.time} ${entry.levelName.toUpperCase()}${scope}: ${entry.message}${args}${ctx}${meta}${err}`;
   };
@@ -208,7 +209,7 @@ export function createJsonFormatter(options: JsonFormatterOptions = {}): Formatt
       message: entry.message,
       args: entry.args,
     };
-    const error = entry.error ? errorToJson(entry.error) : undefined;
+    const error = entry.error ? errorToJson(getRedactedError(entry.error)) : undefined;
     const obj = flatten
       ? { ...base, ...entry.context, ...entry.metadata, error }
       : { ...base, context: entry.context, metadata: entry.metadata, error };

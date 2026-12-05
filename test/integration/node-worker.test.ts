@@ -89,6 +89,7 @@ describe('integration: Node runtime — cluster & worker_threads', () => {
       on: vi.fn((_event: string, handler: (data: unknown) => void) => {
         handler('not a lograil message');
       }),
+      off: vi.fn(),
       postMessage: vi.fn(),
     };
 
@@ -96,6 +97,7 @@ describe('integration: Node runtime — cluster & worker_threads', () => {
 
     expect(ingest).not.toHaveBeenCalled();
     unregister();
+    expect(mockWorker.off).toHaveBeenCalledWith('message', expect.any(Function));
   });
 
   it('worker_threads module reports main thread in test process', () => {

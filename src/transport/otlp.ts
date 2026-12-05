@@ -1,5 +1,6 @@
 import type { LogEntry, LogLevelName } from '../types.js';
 import type { Formatter } from '../pipeline/formatter.js';
+import { getRedactedError } from '../pipeline/processor.js';
 import type { Transport } from './transport.js';
 
 /**
@@ -76,7 +77,29 @@ function toOtlpValue(value: unknown): OtlpValue {
     return Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value };
   }
   if (value === null || value === undefined) return { stringValue: '' };
-  return { stringValue: JSON.stringify(value) };
+  const seen = new WeakSet<object>();
+  try {
+    const json = JSON.stringify(value, (_key, nested) => {
+      if (typeof nested === 'bigint') return nested.toString();
+      if (nested instanceof Error) {
+        const errorWithCause = nested as Error & { cause?: unknown };
+        return {
+          name: nested.name,
+          message: nested.message,
+          stack: nested.stack,
+          cause: errorWithCause.cause,
+        };
+      }
+      if (nested && typeof nested === 'object') {
+        if (seen.has(nested)) return '[Circular]';
+        seen.add(nested);
+      }
+      return nested;
+    });
+    return { stringValue: json ?? String(value) };
+  } catch {
+    return { stringValue: String(value) };
+  }
 }
 
 /** Context/metadata keys (any casing / underscore form) mapped to OTLP trace fields. */
@@ -127,6 +150,20 @@ function toLogRecord(entry: LogEntry): OtlpLogRecord {
   if (entry.scope) attributes.push({ key: 'scope', value: { stringValue: entry.scope } });
   if (typeof entry.pid === 'number') {
     attributes.push({ key: 'pid', value: { intValue: String(entry.pid) } });
+  }
+  entry.args.forEach((arg, index) => {
+    attributes.push({ key: `args.${index}`, value: toOtlpValue(arg) });
+  });
+  if (entry.error instanceof Error) {
+    const error = getRedactedError(entry.error) as Error & { cause?: unknown };
+    attributes.push({ key: 'error.name', value: { stringValue: error.name } });
+    attributes.push({ key: 'error.message', value: { stringValue: error.message } });
+    if (typeof error.stack === 'string') {
+      attributes.push({ key: 'error.stack', value: { stringValue: error.stack } });
+    }
+    if ('cause' in error) {
+      attributes.push({ key: 'error.cause', value: toOtlpValue(error.cause) });
+    }
   }
   const record: OtlpLogRecord = {
     timeUnixNano: String(entry.timestamp * 1_000_000),

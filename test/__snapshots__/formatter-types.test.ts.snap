@@ -2,10 +2,9 @@
 
 exports[`formatter: combined (snapshot) > renders a mix of types together 1`] = `
 {
-  "json": "{"time":"2023-11-14T22:13:20.000Z","level":"info","pid":1234,"message":"mixed","args":["hello",42,"10n","Symbol(sym)","[Function: namedFn]",{"a":1},{"__type":"Map","entries":[["k","v"]]},{"__type":"Set","values":[1,2]},{"name":"Error","message":"boom","stack":"Error: boom\\n    at <snapshot>"}],"context":{},"metadata":{},"error":{"name":"Error","message":"boom","stack":"Error: boom\\n    at <snapshot>"}}",
-  "line": "2023-11-14T22:13:20.000Z INFO: mixed hello 42 10n Symbol(sym) [Function: namedFn] {"a":1} Map(1) [["k","v"]] Set(2) [1,2] Error: boom
-Error: boom
-    at <snapshot>",
+  "json": "{"time":"2023-11-14T22:13:20.000Z","level":"info","pid":1234,"message":"mixed","args":["hello",42,"10n","Symbol(sym)","[Function: namedFn]",{"a":1},{"__type":"Map","entries":[["k","v"]]},{"__type":"Set","values":[1,2]},{"name":"Error","message":"[REDACTED]","stack":"[REDACTED]"}],"context":{},"metadata":{},"error":{"name":"Error","message":"[REDACTED]","stack":"[REDACTED]"}}",
+  "line": "2023-11-14T22:13:20.000Z INFO: mixed hello 42 10n Symbol(sym) [Function: namedFn] {"a":1} Map(1) [["k","v"]] Set(2) [1,2] Error: [REDACTED]
+[REDACTED]",
 }
 `;
 

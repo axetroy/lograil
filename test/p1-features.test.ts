@@ -6,6 +6,7 @@ import { createJsonFormatter } from '../src/pipeline/formatter.js';
 import {
   createSerializeProcessor,
   createRedactProcessor,
+  getRedactedError,
   createDefaultSerializers,
 } from '../src/pipeline/processor.js';
 import { createOtelTracePlugin } from '../src/plugin/otel-trace.js';
@@ -130,6 +131,32 @@ describe('P1: default serializers & redaction', () => {
     expect(out.context.password).toBe('[REDACTED]');
     expect(out.context.token).toBe('[REDACTED]');
     expect((out.args[0] as { user: { apiKey: unknown } }).user.apiKey).toBe('[REDACTED]');
+  });
+
+  it('default redaction is case-insensitive and covers header variants', () => {
+    const proc = createRedactProcessor();
+    const out = proc(
+      entry('info', {
+        context: { Authorization: 'Bearer secret', 'api-key': 'key', Password: 'pw' },
+      }),
+    );
+    expect(out.context).toEqual({
+      Authorization: '[REDACTED]',
+      'api-key': '[REDACTED]',
+      Password: '[REDACTED]',
+    });
+  });
+
+  it('default redaction redacts Error message, stack and cause', () => {
+    const proc = createRedactProcessor();
+    const cause = new Error('root secret');
+    const error = new Error('Authorization: Bearer secret', { cause });
+    const out = proc(entry('error', { error }));
+    expect(out.error).toBe(error);
+    const redacted = getRedactedError(error) as Error;
+    expect(redacted.message).toBe('[REDACTED]');
+    expect(redacted.stack).toBe('[REDACTED]');
+    expect(redacted.cause).toBe('[REDACTED]');
   });
 });
 

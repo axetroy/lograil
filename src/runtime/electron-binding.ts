@@ -39,8 +39,11 @@ export function getElectron(): ElectronModule {
     throw new Error('electron is only available inside an Electron process');
   }
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    cached = require('electron') as ElectronModule;
+    const requireElectron =
+      (globalThis as { require?: (id: string) => unknown }).require ??
+      (typeof require === 'function' ? (require as (id: string) => unknown) : undefined);
+    if (!requireElectron) throw new Error('require is unavailable');
+    cached = requireElectron('electron') as ElectronModule;
   } catch {
     // Electron binary not installed (e.g. ELECTRON_SKIP_BINARY_DOWNLOAD=1).
     // Return a minimal stub so the library does not crash at runtime.

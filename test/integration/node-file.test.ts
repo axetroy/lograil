@@ -23,6 +23,7 @@ describe('integration: Node real file output', () => {
     const file = join(dir, 'app.log');
     const logger = createLogger({
       level: 'debug',
+      secure: false,
       transports: [
         new ConsoleTransport({ formatter: createLineFormatter() }),
         new FileTransport({
