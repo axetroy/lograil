@@ -2,6 +2,7 @@ import { ConsoleTransport } from '../transport/console.js';
 import { WorkerIpcTransport, registerWorkerReceiver } from '../transport/worker-ipc.js';
 import type { RuntimeAdapter } from './adapter.js';
 import { createWebLifecycle } from './web-lifecycle.js';
+import { isNodeWorkerThread } from '../shims/index.js';
 
 declare const WorkerGlobalScope: unknown;
 
@@ -46,12 +47,9 @@ function isWorkerThread(): boolean {
     return true;
   }
 
-  // Node worker_threads: `parentPort` with a `postMessage` function is the
-  // authoritative signal.
-  if (
-    typeof g.parentPort !== 'undefined' &&
-    typeof (g.parentPort as { postMessage?: unknown }).postMessage === 'function'
-  ) {
+  // Node worker_threads: use the shim, which imports the real parentPort
+  // from node:worker_threads instead of relying on a global property.
+  if (isNodeWorkerThread()) {
     return true;
   }
 

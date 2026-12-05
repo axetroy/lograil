@@ -3,7 +3,7 @@ import type { Formatter } from '../pipeline/formatter.js';
 import { createLineFormatter } from '../pipeline/formatter.js';
 import type { Transport } from './transport.js';
 import { levelToSyslogPriority } from './os-native.js';
-import { execFile, osPlatform } from '../shims/index.js';
+import { execFile, osPlatform, sendUdpDatagram } from '../shims/index.js';
 
 // Captured at module load so error reporting never recurses into the logger.
 const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
@@ -90,6 +90,9 @@ export class SyslogTransport implements Transport {
   }
 
   private available(): boolean {
+    if (this.protocol === 'udp') {
+      return typeof sendUdpDatagram === 'function' && osPlatform() !== 'browser';
+    }
     return typeof execFile === 'function' && osPlatform() !== 'browser';
   }
 
@@ -116,14 +119,10 @@ export class SyslogTransport implements Transport {
         (err) => this.onResult(err, entry),
       );
     } else {
-      // UDP: send a raw `<pri>timestamp host tag: msg` datagram. Uses `nc -u`
-      // (netcat) when present. On systems without `nc` the write fails and
-      // is reported through onError — consider `protocol: 'local'` in that case.
+      // UDP: send a raw `<pri>timestamp host tag: msg` datagram via node:dgram.
       const ts = entry.time.replace('T', ' ').replace('Z', '');
       const line = `<${pri}>${ts} ${this.host} ${this.tag}: ${formatted}\n`;
-      execFile('nc', ['-u', this.host, String(this.port)], { input: line } as never, (err) =>
-        this.onResult(err, entry),
-      );
+      sendUdpDatagram(this.host, this.port, line, (err) => this.onResult(err, entry));
     }
   }
 

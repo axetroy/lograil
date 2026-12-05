@@ -80,15 +80,15 @@ export class WindowsEventLogTransport implements Transport {
     }
     const id =
       typeof entry.metadata?.wevtid === 'number' ? (entry.metadata.wevtid as number) : this.eventId;
-    // `eventcreate /t <type> /l <log> /s <source> /d <data> /id <id>`
+    // `eventcreate /t <type> /l <log> /so <source> /d <data> /id <id>`
     // -t is "error" or "information" (Windows Event Log type)
-    // -s is the source string
+    // -so is the source string
     // -d is the message body
     const type =
       entry.levelName === 'error' || entry.levelName === 'fatal' ? 'error' : 'information';
     execFile(
       'eventcreate.exe',
-      ['/t', type, '/l', this.log, '/s', this.source, '/d', formatted, '/id', String(id)],
+      ['/t', type, '/l', this.log, '/so', this.source, '/d', formatted, '/id', String(id)],
       {},
       (err) => this.onResult(err, entry),
     );

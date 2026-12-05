@@ -14,6 +14,13 @@ export const identityProcessor: Processor = (entry) => entry;
 
 type Matcher = (path: (string | number)[]) => boolean;
 
+const redactedErrors = new WeakMap<object, unknown>();
+
+/** Return the redacted representation of an Error, when redaction was applied. */
+export function getRedactedError(error: unknown): unknown {
+  return error !== null && typeof error === 'object' ? (redactedErrors.get(error) ?? error) : error;
+}
+
 /**
  * Compile a redaction spec into a path matcher.
  *
@@ -26,7 +33,11 @@ type Matcher = (path: (string | number)[]) => boolean;
  */
 function compileMatcher(spec: string): Matcher {
   if (!spec.includes('.') && !spec.includes('*')) {
-    return (p) => p.length > 0 && p[p.length - 1] === spec;
+    const key = spec.toLowerCase();
+    return (p) => {
+      if (p.length === 0 || typeof p[p.length - 1] !== 'string') return false;
+      return p[p.length - 1].toString().toLowerCase() === key;
+    };
   }
   const segs = spec.split('.');
   return (p) => {
@@ -34,7 +45,13 @@ function compileMatcher(spec: string): Matcher {
     for (let i = 0; i < segs.length; i++) {
       const s = segs[i];
       if (s === '*') continue;
-      if (String(p[i]) !== s) return false;
+      if (
+        typeof p[i] === 'string'
+          ? p[i].toString().toLowerCase() !== s.toLowerCase()
+          : String(p[i]) !== s
+      ) {
+        return false;
+      }
     }
     return true;
   };
@@ -56,9 +73,61 @@ function redactNode(
   matchers: Matcher[],
   replacement: unknown,
   seen: WeakMap<object, unknown>,
+  redactAllErrors = false,
 ): unknown {
   if (node !== null && typeof node === 'object' && seen.has(node)) {
     return seen.get(node);
+  }
+  if (node instanceof Error) {
+    const error = node as Error & { cause?: unknown };
+    const out = Object.create(Object.getPrototypeOf(error)) as Error & { cause?: unknown };
+    seen.set(error, out);
+    redactedErrors.set(error, out);
+    const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
+      const current = field === 'cause' ? error.cause : error[field];
+      path.push(field);
+      const matched = redactAllErrors && field !== 'name' ? true : matchers.some((m) => m(path));
+      const value = matched
+        ? replacement
+        : field === 'cause'
+          ? redactNode(current, path, matchers, replacement, seen, redactAllErrors)
+          : current;
+      path.pop();
+      if (field === 'cause' && current === undefined) return;
+      Object.defineProperty(out, field, {
+        value,
+        enumerable: field === 'message' || field === 'cause',
+        configurable: true,
+        writable: true,
+      });
+    };
+    copyErrorField('name');
+    copyErrorField('message');
+    if (typeof error.stack === 'string') copyErrorField('stack');
+    if ('cause' in error) copyErrorField('cause');
+    for (const key of Object.keys(error)) {
+      if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') continue;
+      path.push(key);
+      const matched = matchers.some((m) => m(path));
+      const value = matched
+        ? replacement
+        : redactNode(
+            error[key as keyof typeof error],
+            path,
+            matchers,
+            replacement,
+            seen,
+            redactAllErrors,
+          );
+      path.pop();
+      Object.defineProperty(out, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return out;
   }
   if (Array.isArray(node)) {
     let changed = false;
@@ -70,7 +139,7 @@ function redactNode(
         out[i] = replacement;
         changed = true;
       } else {
-        const r = redactNode(node[i], path, matchers, replacement, seen);
+        const r = redactNode(node[i], path, matchers, replacement, seen, redactAllErrors);
         out[i] = r;
         if (r !== node[i]) changed = true;
       }
@@ -91,7 +160,7 @@ function redactNode(
         out.set(key, replacement);
         changed = true;
       } else {
-        const r = redactNode(value, path, matchers, replacement, seen);
+        const r = redactNode(value, path, matchers, replacement, seen, redactAllErrors);
         out.set(key, r);
         if (r !== value) changed = true;
       }
@@ -112,7 +181,7 @@ function redactNode(
         out.add(replacement);
         changed = true;
       } else {
-        const r = redactNode(value, path, matchers, replacement, seen);
+        const r = redactNode(value, path, matchers, replacement, seen, redactAllErrors);
         out.add(r);
         if (r !== value) changed = true;
       }
@@ -144,7 +213,7 @@ function redactNode(
         });
         changed = true;
       } else {
-        const r = redactNode(v, path, matchers, replacement, seen);
+        const r = redactNode(v, path, matchers, replacement, seen, redactAllErrors);
         if (k === '__proto__') {
           Object.defineProperty(out, k, {
             value: r,
@@ -254,23 +323,39 @@ export function createRedactProcessor(
   keys: string[] = DEFAULT_SENSITIVE_KEYS,
   replacement: unknown = '[REDACTED]',
 ): Processor {
-  if (keys.length === 0) return identityProcessor;
-  const matchers = keys.map(compileMatcher);
+  const usingDefaultKeys = arguments.length === 0;
+  const effectiveKeys = usingDefaultKeys
+    ? [...DEFAULT_SENSITIVE_KEYS, ...DEFAULT_SENSITIVE_KEYS_SNAKE, ...DEFAULT_SENSITIVE_KEYS_KEBAB]
+    : keys;
+  if (effectiveKeys.length === 0) return identityProcessor;
+  const matchers = effectiveKeys.map(compileMatcher);
   return (entry) => {
-    const context = redactNode(entry.context, [], matchers, replacement, new WeakMap()) as Record<
-      string,
-      unknown
-    >;
-    const metadata = redactNode(entry.metadata, [], matchers, replacement, new WeakMap()) as Record<
-      string,
-      unknown
-    >;
+    const context = redactNode(
+      entry.context,
+      [],
+      matchers,
+      replacement,
+      new WeakMap(),
+      usingDefaultKeys,
+    ) as Record<string, unknown>;
+    const metadata = redactNode(
+      entry.metadata,
+      [],
+      matchers,
+      replacement,
+      new WeakMap(),
+      usingDefaultKeys,
+    ) as Record<string, unknown>;
     let argsChanged = false;
     const args = entry.args.map((a) => {
-      const r = redactNode(a, [], matchers, replacement, new WeakMap());
+      const r = redactNode(a, [], matchers, replacement, new WeakMap(), usingDefaultKeys);
       if (r !== a) argsChanged = true;
       return r;
     });
+    if (entry.error instanceof Error) {
+      const seen = new WeakMap<object, unknown>();
+      redactNode(entry.error, [], matchers, replacement, seen, usingDefaultKeys);
+    }
     if (context === entry.context && metadata === entry.metadata && !argsChanged) {
       return entry;
     }

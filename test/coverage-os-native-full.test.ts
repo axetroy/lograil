@@ -29,6 +29,13 @@ let spawnImpl: SpawnFn = () => {
 // Platform the mocked shim reports; default is the real host platform. Tests
 // that exercise a specific OS write path override this.
 let osPlatformValue: string = process.platform;
+const udpDatagramCalls: Array<{ host: string; port: number; payload: string }> = [];
+let udpDatagramImpl: (
+  host: string,
+  port: number,
+  payload: string,
+  callback: (err: Error | null) => void,
+) => void = (_host, _port, _payload, callback) => callback(null);
 
 vi.mock('../src/shims/index.js', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
@@ -41,6 +48,15 @@ vi.mock('../src/shims/index.js', async (importOriginal) => {
     spawn: (cmd: string, args: string[], opts: unknown) => {
       spawnCalls.push({ cmd, args });
       return spawnImpl(cmd, args, opts);
+    },
+    sendUdpDatagram: (
+      host: string,
+      port: number,
+      payload: string,
+      callback: (err: Error | null) => void,
+    ) => {
+      udpDatagramCalls.push({ host, port, payload });
+      udpDatagramImpl(host, port, payload, callback);
     },
     osPlatform: () => osPlatformValue,
   };
@@ -79,6 +95,7 @@ function makeEntry(
 beforeEach(() => {
   execFileCalls.length = 0;
   spawnCalls.length = 0;
+  udpDatagramCalls.length = 0;
   osPlatformValue = process.platform;
   spawnImpl = () => {
     throw new Error('not set');
@@ -249,9 +266,9 @@ describe('JournaldTransport: deep code paths', () => {
 // ── Syslog deep paths ───────────────────────────────────────────────
 
 describe('SyslogTransport: deep code paths', () => {
-  it('udp protocol builds a PRI-prefixed line and calls nc', async () => {
-    execFileImpl = (_cmd, _args, _opts, cb) => {
-      setTimeout(() => cb(null, '', ''), 0);
+  it('udp protocol sends a PRI-prefixed datagram', async () => {
+    udpDatagramImpl = (_host, _port, _payload, callback) => {
+      setTimeout(() => callback(null), 0);
     };
     const t = new SyslogTransport({
       protocol: 'udp',
@@ -261,9 +278,11 @@ describe('SyslogTransport: deep code paths', () => {
     });
     t.write(makeEntry('warn'), 'msg');
     await new Promise((r) => setTimeout(r, 5));
-    const nc = execFileCalls.find((c) => c.cmd === 'nc');
-    expect(nc).toBeDefined();
-    expect(nc!.args.slice(0, 3)).toEqual(['-u', 'logs.example', '9999']);
+    expect(udpDatagramCalls).toHaveLength(1);
+    expect(udpDatagramCalls[0].host).toBe('logs.example');
+    expect(udpDatagramCalls[0].port).toBe(9999);
+    expect(udpDatagramCalls[0].payload).toMatch(/^<28>/);
+    expect(udpDatagramCalls[0].payload).toContain('tag: msg');
   });
 
   it('loggerPath override is honored in local mode', async () => {
@@ -382,6 +401,7 @@ describe('WindowsEventLogTransport: deep code paths', () => {
     expect(call).toBeDefined();
     expect(call!.args).toContain('System');
     expect(call!.args).toContain('CustomProv');
+    expect(call!.args[call!.args.indexOf('/so') + 1]).toBe('CustomProv');
     const idArg = call!.args[call!.args.lastIndexOf('/id') + 1];
     expect(idArg).toBe('7');
   });

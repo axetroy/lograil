@@ -49,6 +49,25 @@ export function isClusterWorker(): boolean {
   return false;
 }
 
+// --- worker_threads ---
+export function getWorkerParentPort(): null {
+  return null;
+}
+
+export function isNodeWorkerThread(): boolean {
+  return false;
+}
+
+// --- dgram ---
+export function sendUdpDatagram(
+  _host: string,
+  _port: number,
+  _payload: string,
+  callback: (err: Error | null) => void,
+): void {
+  callback(new Error('UDP datagrams are not available in browser builds'));
+}
+
 // --- path ---
 export function basename(p: string, ext?: string): string {
   const seg =

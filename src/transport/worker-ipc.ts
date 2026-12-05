@@ -3,6 +3,7 @@ import type { Transport } from './transport.js';
 import type { LogLevelCommand } from '../types.js';
 import { isLogLevelCommand } from '../types.js';
 import { normalizeLevel } from '../types.js';
+import { getWorkerParentPort } from '../shims/index.js';
 /** Minimal view of the `postMessage` function available in Web Workers and Node worker_threads. */
 type PostMessageFn = (message: unknown, transfer?: unknown[]) => void;
 /** Minimal view of a Worker-like target that can receive messages. */
@@ -49,8 +50,11 @@ export class WorkerIpcTransport implements Transport {
       // console. A single "breaker open" diagnostic is emitted when the
       // breaker trips; individual failures inside the open window are silent.
       const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-      const target = self as unknown as MessageTarget;
-      if (typeof target.postMessage === 'function') {
+      const nodeParentPort = getWorkerParentPort();
+      const target =
+        (nodeParentPort as unknown as MessageTarget | null) ??
+        (typeof self !== 'undefined' ? (self as unknown as MessageTarget) : null);
+      if (target && typeof target.postMessage === 'function') {
         try {
           target.postMessage({ __lograilWorker: true, entry });
           this.consecutiveFailures = 0;
@@ -82,8 +86,11 @@ export class WorkerIpcTransport implements Transport {
   /** Send a cross-process level command to the main thread. */
   sendLevelCommand(level: number): void {
     try {
-      const target = self as unknown as MessageTarget;
-      if (typeof target.postMessage === 'function') {
+      const nodeParentPort = getWorkerParentPort();
+      const target =
+        (nodeParentPort as unknown as MessageTarget | null) ??
+        (typeof self !== 'undefined' ? (self as unknown as MessageTarget) : null);
+      if (target && typeof target.postMessage === 'function') {
         const cmd: LogLevelCommand = { __lograilCmd: true, __lograilCmdType: 'setLevel', level };
         target.postMessage(cmd);
         this.consecutiveFailures = 0;
@@ -160,7 +167,12 @@ export function registerWorkerReceiver(
   };
   const worker = options.worker as unknown as
     | { onmessage: ((e: MessageEvent) => void) | null; on?: never }
-    | { on?: (event: string, handler: (data: unknown) => void) => void; onmessage?: never }
+    | {
+        on?: (event: string, handler: (data: unknown) => void) => void;
+        off?: (event: string, handler: (data: unknown) => void) => void;
+        removeListener?: (event: string, handler: (data: unknown) => void) => void;
+        onmessage?: never;
+      }
     | undefined;
   if (worker && typeof worker === 'object') {
     if ('on' in worker && typeof worker.on === 'function') {
@@ -183,7 +195,11 @@ export function registerWorkerReceiver(
       };
       worker.on('message', nodeHandler);
       return () => {
-        /* Node Worker doesn't support off(); callers should dispose the Worker */
+        if (typeof worker.off === 'function') {
+          worker.off('message', nodeHandler);
+        } else {
+          worker.removeListener?.('message', nodeHandler);
+        }
       };
     }
     if ('onmessage' in worker) {

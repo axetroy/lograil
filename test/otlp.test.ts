@@ -110,6 +110,33 @@ describe('OtlpTransport', () => {
     expect(rec.spanId).toBe('bb');
   });
 
+  it('includes positional args and Error details as OTLP attributes', async () => {
+    const error = new Error('boom');
+    error.cause = new Error('root');
+    const t = new OtlpTransport();
+    t.write(makeEntry({ args: [{ requestId: 'r1' }], error }), 'hi');
+    await t.flush();
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body);
+    const rec = body.resourceLogs[0].scopeLogs[0].logRecords[0];
+    expect(rec.attributes).toContainEqual({
+      key: 'args.0',
+      value: { stringValue: '{"requestId":"r1"}' },
+    });
+    expect(rec.attributes).toContainEqual({
+      key: 'error.name',
+      value: { stringValue: 'Error' },
+    });
+    expect(rec.attributes).toContainEqual({
+      key: 'error.message',
+      value: { stringValue: 'boom' },
+    });
+    const causeAttribute = rec.attributes.find((a: { key: string }) => a.key === 'error.cause');
+    expect(JSON.parse(causeAttribute.value.stringValue)).toMatchObject({
+      name: 'Error',
+      message: 'root',
+    });
+  });
+
   it('reads trace ids from metadata when absent from context', async () => {
     const t = new OtlpTransport();
     t.write(makeEntry({ context: {}, metadata: { traceId: 'm1', spanId: 'm2' } }), 'hi');
