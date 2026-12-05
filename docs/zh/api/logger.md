@@ -49,7 +49,7 @@ logger.setLevel(level: LogLevelInput): void; // 名称或数值
 
 ### 跨进程级别同步
 
-当 `Logger` 由支持 IPC 的运行时驱动时（Electron、Worker 线程、Cluster），在**任意进程**调用 `setLevel()` 都会自动将该级别广播给所有对等进程，无需手动接线。
+当 `Logger` 由支持 IPC 的运行时驱动时（Electron、Worker 线程、Cluster），对等进程向主进程的级别命令会自动转发。`setLevel()` 只修改当前进程；如需主动推送到所有已连接的对等进程，请调用 `broadcastLevelToPeers()`。
 
 ```ts
 import { logger } from 'lograil';

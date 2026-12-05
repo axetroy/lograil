@@ -51,5 +51,3 @@ logger.addTransport(new ElectronIpcTransport());
 import { registerIpcReceiver } from "lograil";
 registerIpcReceiver((entry) => logger.ingestEntry(entry));
 ```
-> 那一段二进制数据（`ArrayBuffer`）一旦「转移」出去，就归接收方所有了——发送之后
-> 不要再读取或复用它。

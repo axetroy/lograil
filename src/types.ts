@@ -40,9 +40,9 @@ export function isLogLevelName(value: unknown): value is LogLevelName {
  * nested values as immutable too — they are intentionally NOT deep-frozen so we
  * never pay a serialization/clone cost on the hot path.
  *
- * Across a process boundary (Electron IPC) the entry is serialised once into a
- * transferable `ArrayBuffer` and moved (not copied) to the other process; the
- * receiver deserialises a fresh, independent entry.
+ * Across a process boundary (Electron IPC), the entry is transferred by Electron's
+ * structured clone / IPC serialization and arrives as an independent entry in
+ * the receiver process.
  */
 export interface LogEntry {
   /** Numeric severity, see {@link LOG_LEVELS}. */

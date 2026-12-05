@@ -319,7 +319,7 @@ export class OtlpTransport implements Transport {
     this.errorHandler =
       options.onError ?? ((err) => console.error('[lograil] OTLP send failed:', err));
     const maxRetries =
-      options.maxRetries !== undefined && options.maxRetries > 0 ? options.maxRetries : 3;
+      options.maxRetries !== undefined ? Math.max(0, Math.floor(options.maxRetries)) : 3;
     this.retryInitialDelayMs = options.retryInitialDelayMs ?? 250;
     this.retryMaxDelayMs = options.retryMaxDelayMs ?? 5000;
     this.maxRetries = maxRetries;

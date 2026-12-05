@@ -30,6 +30,7 @@ export interface ClusterIpcTransportOptions {
  */
 export class ClusterIpcTransport implements Transport {
   readonly name: string;
+  private readonly channel: string;
   /** Optional hook, forwarded to the logger when the breaker opens. */
   onError?: (err: unknown, entry: LogEntry) => void;
   private consecutiveFailures = 0;
@@ -40,6 +41,7 @@ export class ClusterIpcTransport implements Transport {
 
   constructor(options: ClusterIpcTransportOptions = {}) {
     this.name = options.name ?? 'cluster-ipc';
+    this.channel = options.channel ?? CLUSTER_IPC_CHANNEL;
   }
 
   write(entry: LogEntry, _formatted: string): void {
@@ -55,7 +57,11 @@ export class ClusterIpcTransport implements Transport {
         // when the breaker trips; individual failures inside the open
         // window are silent.
         const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-        proc.send(entry, (err?: Error) => {
+        const message =
+          this.channel === CLUSTER_IPC_CHANNEL
+            ? entry
+            : { __lograilCluster: true, channel: this.channel, entry };
+        proc.send(message, (err?: Error) => {
           if (err) {
             if (breakerOpen) {
               // Still failing while the breaker is open — extend the window
@@ -95,7 +101,11 @@ export class ClusterIpcTransport implements Transport {
       };
       if (typeof proc.send === 'function') {
         const cmd: LogLevelCommand = { __lograilCmd: true, __lograilCmdType: 'setLevel', level };
-        proc.send(cmd, (err?: Error) => {
+        const message =
+          this.channel === CLUSTER_IPC_CHANNEL
+            ? cmd
+            : { __lograilCluster: true, channel: this.channel, command: cmd };
+        proc.send(message, (err?: Error) => {
           if (err) {
             this.consecutiveFailures += 1;
             RAW_CONSOLE_ERROR('[lograil] cluster-ipc level command failed:', err);
@@ -138,15 +148,15 @@ interface _ClusterProcessState {
 }
 
 const _STATE_CLUSTER = Symbol('lograil:cluster-ipc:state');
-function _getClusterState(): Map<symbol, _ClusterProcessState> {
+function _getClusterState(): Map<string, _ClusterProcessState> {
   if (typeof globalThis !== 'undefined' && _STATE_CLUSTER in globalThis)
     return globalThis[_STATE_CLUSTER as unknown as keyof typeof globalThis] as Map<
-      symbol,
+      string,
       _ClusterProcessState
     >;
-  const m = new Map<symbol, _ClusterProcessState>();
+  const m = new Map<string, _ClusterProcessState>();
   if (typeof globalThis !== 'undefined')
-    (globalThis as Record<symbol, Map<symbol, _ClusterProcessState>>)[_STATE_CLUSTER] = m;
+    (globalThis as Record<symbol, Map<string, _ClusterProcessState>>)[_STATE_CLUSTER] = m;
   return m;
 }
 
@@ -165,18 +175,40 @@ export function registerClusterReceiver(
   options: ClusterReceiverOptions & { onLevelCommand?: (level: number) => void } = {},
 ): () => void {
   const onLevelCommand = options.onLevelCommand;
+  const channel = options.channel ?? CLUSTER_IPC_CHANNEL;
   const proc = process as unknown as {
     on?: (event: string, cb: (...args: unknown[]) => void) => void;
     removeListener?: (event: string, cb: (...args: unknown[]) => void) => void;
   };
   if (!proc.on || !proc.removeListener) return () => {};
   const stateMap = _getClusterState();
-  let procState = stateMap.get(_STATE_CLUSTER);
+  let procState = stateMap.get(channel);
   if (!procState) {
     // First subscriber for this process — attach a single 'message' handler
     // that fans out to all registered subscribers.
     const subscribers: _ClusterSubscriber[] = [];
     const handler = (message: unknown): void => {
+      if (
+        message &&
+        typeof message === 'object' &&
+        (message as Record<string, unknown>).__lograilCluster === true &&
+        (message as Record<string, unknown>).channel === channel
+      ) {
+        const wrapped = message as {
+          command?: LogLevelCommand;
+          entry?: LogEntry;
+        };
+        if (wrapped.command && isLogLevelCommand(wrapped.command)) {
+          for (const sub of subscribers) {
+            sub.onLevelCommand?.(normalizeLevel(wrapped.command.level));
+          }
+          return;
+        }
+        if (wrapped.entry) {
+          for (const sub of subscribers) sub.ingest(wrapped.entry);
+          return;
+        }
+      }
       if (isLogLevelCommand(message)) {
         for (const sub of subscribers) {
           sub.onLevelCommand?.(normalizeLevel(message.level));
@@ -198,7 +230,7 @@ export function registerClusterReceiver(
     };
     proc.on('message', handler);
     procState = { subscribers, handler };
-    stateMap.set(_STATE_CLUSTER, procState);
+    stateMap.set(channel, procState);
   }
   procState.subscribers.push({ ingest, onLevelCommand });
   return () => {
@@ -208,7 +240,7 @@ export function registerClusterReceiver(
     if (idx !== -1) procState.subscribers.splice(idx, 1);
     if (procState.subscribers.length === 0) {
       proc.removeListener?.('message', procState.handler);
-      stateMap.delete(_STATE_CLUSTER);
+      stateMap.delete(channel);
     }
   };
 }
@@ -216,5 +248,5 @@ export function registerClusterReceiver(
 /** Reset internal state for testing. */
 export function _resetClusterReceiverState(): void {
   const stateMap = _getClusterState();
-  stateMap.delete(_STATE_CLUSTER);
+  stateMap.clear();
 }

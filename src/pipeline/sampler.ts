@@ -45,8 +45,17 @@ export interface SamplingOptions {
  */
 export function createSampler(options: SamplingOptions = {}): Filter {
   const rate = options.rate ?? 1;
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
+    throw new RangeError('createSampler: rate must be a finite number between 0 and 1');
+  }
   const levelSet = options.levels ? new Set(options.levels) : undefined;
   const maxPerSecond = options.maxPerSecond;
+  if (maxPerSecond !== undefined && (!Number.isFinite(maxPerSecond) || maxPerSecond < 0)) {
+    throw new RangeError('createSampler: maxPerSecond must be a finite number >= 0');
+  }
+  if (options.burst !== undefined && (!Number.isFinite(options.burst) || options.burst < 0)) {
+    throw new RangeError('createSampler: burst must be a finite number >= 0');
+  }
   const capacity = maxPerSecond !== undefined ? (options.burst ?? maxPerSecond) : 0;
 
   // Short-circuit: when rate is 1 and there is no rate limiting, every entry passes.

@@ -62,6 +62,21 @@ describe('OtlpTransport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('honors maxRetries=0 without retrying a 5xx response', async () => {
+    const callsBefore = fetchMock.mock.calls.length;
+    fetchMock.mockResolvedValue({ ok: false, status: 503, statusText: 'Unavailable' });
+    const errors: unknown[] = [];
+    const t = new OtlpTransport({
+      onError: (e) => void errors.push(e),
+      maxRetries: 0,
+      retryInitialDelayMs: 1,
+    });
+    t.write(makeEntry(), 'x');
+    await t.flush();
+    expect(fetchMock.mock.calls.length - callsBefore).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+
   it('reports non-2xx responses via onError (4xx fails fast, 5xx retries then fails)', async () => {
     // 4xx: client error, fails immediately without retry
     const errors4xx: unknown[] = [];
