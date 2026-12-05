@@ -47,11 +47,11 @@ reqLog.info('query executed'); // → scope 继承自父级
 **异步上下文** — 在 Node.js 上，库还支持 `asyncContext`（基于 `AsyncLocalStorage`）。在那里设置的值会自动合并到同一异步作用域内的每条条目中，无需手动调用 `setContext`：
 
 ```ts
-import { asyncContext } from 'lograil';
+import { runWithContext } from 'lograil';
 
-asyncContext.with({ traceId: 'abc' }, async () => {
+runWithContext(async () => {
   log.info('inside async scope'); // traceId 自动合并
-});
+}, { traceId: 'abc' });
 ```
 
 ## metadata — 单条条目级、一次性

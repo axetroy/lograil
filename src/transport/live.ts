@@ -1,5 +1,6 @@
 import type { LogEntry } from '../types.js';
 import type { Formatter } from '../pipeline/formatter.js';
+import { createLineFormatter } from '../pipeline/formatter.js';
 import type { Transport } from './transport.js';
 
 /** A subscriber callback invoked for every entry the transport receives. */
@@ -91,7 +92,7 @@ export class LiveTransport implements Transport {
    * UIs that just want to append text lines.
    */
   onFormatted(cb: (line: string, entry: LogEntry) => void): () => void {
-    const format = this.formatter;
+    const format = this.formatter ?? createLineFormatter();
     return this.subscribe((entry) => {
       const line = format ? format(entry) : entry.message;
       cb(line, entry);

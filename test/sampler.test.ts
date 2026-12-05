@@ -31,6 +31,13 @@ function makeLogger() {
 }
 
 describe('createSampler', () => {
+  it('rejects invalid sampling values', () => {
+    expect(() => createSampler({ rate: -1 })).toThrow(RangeError);
+    expect(() => createSampler({ rate: 1.1 })).toThrow(RangeError);
+    expect(() => createSampler({ rate: Number.NaN })).toThrow(RangeError);
+    expect(() => createSampler({ maxPerSecond: -1 })).toThrow(RangeError);
+    expect(() => createSampler({ burst: -1 })).toThrow(RangeError);
+  });
   it('rate=0 drops sampled levels, others pass', () => {
     const f = createSampler({ rate: 0, levels: ['info'] });
     expect(f(entry('info'))).toBe(false);
