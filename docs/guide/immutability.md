@@ -60,6 +60,3 @@ logger.addTransport(new ElectronIpcTransport());
 import { registerIpcReceiver } from 'lograil';
 registerIpcReceiver((entry) => logger.ingestEntry(entry));
 ```
-
-> That binary buffer (`ArrayBuffer`) is owned by the receiver once *transferred* —
-> after sending, do not read or reuse it.

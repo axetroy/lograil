@@ -65,8 +65,9 @@ logger.setLevel(level: LogLevelInput): void; // name or number
 ### Cross-process level sync
 
 When a `Logger` is backed by an IPC-capable runtime (Electron, Worker threads,
-or Cluster), calling `setLevel()` on **any** process automatically broadcasts the
-new level to every peer over the IPC channel. No manual wiring is needed.
+or Cluster), peer-to-main level commands are forwarded automatically. Calling
+`setLevel()` only changes the current process; use `broadcastLevelToPeers()` to
+manually push the current level to every connected peer.
 
 ```ts
 import { logger } from 'lograil';

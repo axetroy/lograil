@@ -47,11 +47,11 @@ reqLog.info('query executed'); // → scope inherited from parent
 **Async context** — on Node.js the library also supports `asyncContext` (via `AsyncLocalStorage`). Values set there are merged into every entry within the same async scope, without calling `setContext` manually:
 
 ```ts
-import { asyncContext } from 'lograil';
+import { runWithContext } from 'lograil';
 
-asyncContext.with({ traceId: 'abc' }, async () => {
+runWithContext(async () => {
   log.info('inside async scope'); // traceId is merged automatically
-});
+}, { traceId: 'abc' });
 ```
 
 ## metadata — Entry-scoped, one-off

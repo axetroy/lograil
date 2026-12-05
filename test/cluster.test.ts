@@ -60,6 +60,21 @@ describe('ClusterIpcTransport', () => {
     expect(new ClusterIpcTransport({ name: 'my-ipc' }).name).toBe('my-ipc');
   });
 
+  it('wraps messages when a custom channel is configured', () => {
+    const send = vi.fn().mockReturnValue(true);
+    const original = process.send;
+    (process as { send?: unknown }).send = send;
+    const transport = new ClusterIpcTransport({ channel: 'custom:cluster' });
+    const entry = makeEntry();
+    transport.write(entry, 'formatted');
+    expect(send.mock.calls[0][0]).toEqual({
+      __lograilCluster: true,
+      channel: 'custom:cluster',
+      entry,
+    });
+    (process as { send?: unknown }).send = original;
+  });
+
   it('opens the circuit breaker after 5 consecutive failures and still attempts delivery while open', () => {
     const send = vi.fn((_message: unknown, callback?: (err?: Error) => void) => {
       callback?.(new Error('primary gone'));
@@ -145,6 +160,23 @@ describe('registerClusterReceiver', () => {
     expect(listeners['message']).toHaveLength(1);
     listeners['message'][0](makeEntry());
     expect(ingest).toHaveBeenCalledOnce();
+  });
+
+  it('routes custom-channel entries and ignores other channels', () => {
+    const ingest = vi.fn();
+    registerClusterReceiver(ingest, { channel: 'custom:cluster' });
+    listeners['message'][0]({
+      __lograilCluster: true,
+      channel: 'custom:cluster',
+      entry: makeEntry({ message: 'accepted' }),
+    });
+    listeners['message'][0]({
+      __lograilCluster: true,
+      channel: 'other:cluster',
+      entry: makeEntry({ message: 'ignored' }),
+    });
+    expect(ingest).toHaveBeenCalledTimes(1);
+    expect(ingest.mock.calls[0][0].message).toBe('accepted');
   });
 
   it('ignores non-entry messages', () => {

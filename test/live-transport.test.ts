@@ -85,6 +85,15 @@ describe('LiveTransport', () => {
     expect(lines[0]).toContain('fmt');
   });
 
+  it('onFormatted uses the default line formatter without an explicit formatter', () => {
+    const live = new LiveTransport();
+    const lines: string[] = [];
+    live.onFormatted((line) => lines.push(line));
+    live.write(makeEntry({ message: 'fmt' }), '');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('fmt');
+  });
+
   it('buffers entries when bufferSize > 0 and replays them', () => {
     const live = new LiveTransport({ bufferSize: 2 });
     live.write(makeEntry({ message: '1' }), '');
