@@ -62,7 +62,13 @@ describe('ElectronIpcTransport (electron present)', () => {
   it('sends the entry over ipcRenderer.send', () => {
     const t = new ElectronIpcTransport();
     t.write(entry(), '');
-    expect(send).toHaveBeenCalledWith(LOGRAIL_CHANNEL, entry());
+    expect(send).toHaveBeenCalledWith(
+      LOGRAIL_CHANNEL,
+      expect.objectContaining({
+        __lograilIpcEnvelope: true,
+        entry: entry(),
+      }),
+    );
   });
 
   it('sends level commands over ipcRenderer.send', () => {
@@ -115,7 +121,10 @@ describe('ElectronIpcTransport (electron present)', () => {
   it('receiver routes level commands to onLevelCommand callback', () => {
     const ingest = vi.fn();
     const onLevelCommand = vi.fn();
-    const unregister = registerIpcReceiver(ingest, { onLevelCommand });
+    const unregister = registerIpcReceiver(ingest, {
+      onLevelCommand,
+      allowedLevelCommandSenderIds: [42],
+    });
     trackUnregister(unregister);
 
     const handler = on.mock.calls[on.mock.calls.length - 1][1] as (
@@ -124,11 +133,30 @@ describe('ElectronIpcTransport (electron present)', () => {
     ) => void;
 
     const cmd = { __lograilCmd: true, __lograilCmdType: 'setLevel', level: 20 };
-    handler({}, cmd);
+    handler({ sender: { id: 42 } }, cmd);
 
     expect(onLevelCommand).toHaveBeenCalledTimes(1);
     expect(onLevelCommand).toHaveBeenCalledWith(20);
     expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('rejects level commands from unauthorized senders', () => {
+    const ingest = vi.fn();
+    const onLevelCommand = vi.fn();
+    const unregister = registerIpcReceiver(ingest, {
+      onLevelCommand,
+      allowedLevelCommandSenderIds: [42],
+    });
+    trackUnregister(unregister);
+    const handler = on.mock.calls[on.mock.calls.length - 1][1] as (
+      event: unknown,
+      payload: unknown,
+    ) => void;
+    handler(
+      { sender: { id: 99 } },
+      { __lograilCmd: true, __lograilCmdType: 'setLevel', level: 10 },
+    );
+    expect(onLevelCommand).not.toHaveBeenCalled();
   });
 
   it('both subscribers receive messages on the same channel', () => {

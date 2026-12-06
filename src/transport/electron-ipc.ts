@@ -13,6 +13,13 @@ const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
 
 /** Minimal view of "IpcRenderer" the transport actually needs. */
 type IpcSender = Pick<IpcRenderer, 'send'>;
+type IpcListener = IpcSender & {
+  on?: (channel: string, listener: (event: unknown, payload: unknown) => void) => unknown;
+  removeListener?: (
+    channel: string,
+    listener: (event: unknown, payload: unknown) => void,
+  ) => unknown;
+};
 
 export const LOGRAIL_CHANNEL = 'lograil:log';
 
@@ -61,9 +68,16 @@ export class ElectronIpcTransport implements Transport {
   private breakerOpenUntil = 0;
   private static readonly BREAK_AFTER = 5;
   private static readonly OPEN_MS = 5_000;
+  private static readonly DRAIN_MS = 5_000;
 
   private injectedIpc?: IpcSender;
   private resolvedIpc?: IpcSender;
+  private ackIpc?: IpcListener;
+  private ackHandler?: (event: unknown, payload: unknown) => void;
+  private ackListenerAttached = false;
+  private readonly pending = new Map<string, Promise<void>>();
+  private readonly pendingResolve = new Map<string, () => void>();
+  private static nextDeliveryId = 0;
 
   constructor(options: ElectronIpcTransportOptions = {}) {
     this.channel = options.channel ?? LOGRAIL_CHANNEL;
@@ -83,20 +97,55 @@ export class ElectronIpcTransport implements Transport {
     return this.resolvedIpc;
   }
 
+  private ensureAckListener(): void {
+    if (this.ackListenerAttached) return;
+    const ipc =
+      (this.injectedIpc as IpcListener | undefined) ??
+      (this.resolvedIpc as IpcListener | undefined);
+    if (!ipc?.on) return;
+    this.ackIpc = ipc;
+    this.ackHandler = (_event, payload) => {
+      if (
+        payload &&
+        typeof payload === 'object' &&
+        (payload as { __lograilAck?: unknown }).__lograilAck === true &&
+        typeof (payload as { id?: unknown }).id === 'string'
+      ) {
+        const id = (payload as { id: string }).id;
+        this.pendingResolve.get(id)?.();
+        this.pendingResolve.delete(id);
+        this.pending.delete(id);
+      }
+    };
+    ipc.on(this.channel, this.ackHandler);
+    this.ackListenerAttached = true;
+  }
+
   write(entry: LogEntry, _formatted: string): void {
     const ipc = this.getIpc();
     if (!ipc) return;
+    this.ensureAckListener();
     // While the breaker is open we still attempt delivery on every write
     // (so the channel can recover as soon as the peer comes back), but we
     // suppress the per-entry error reporting that would otherwise spam the
     // console. A single "breaker open" diagnostic is emitted when the
     // breaker trips; individual failures inside the open window are silent.
     const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
+    const id = `electron:${++ElectronIpcTransport.nextDeliveryId}`;
     try {
-      ipc.send(this.channel, entry);
+      let resolvePending: (() => void) | undefined;
+      const pending = new Promise<void>((resolve) => {
+        resolvePending = resolve;
+      });
+      this.pending.set(id, pending);
+      this.pendingResolve.set(id, () => resolvePending?.());
+      ipc.send(this.channel, { __lograilIpcEnvelope: true, id, entry });
+      void pending;
       this.consecutiveFailures = 0;
       this.breakerOpenUntil = 0;
     } catch (err) {
+      this.pending.delete(id);
+      this.pendingResolve.delete(id);
       if (breakerOpen) {
         // Still failing while the breaker is open — extend the window so a
         // permanently-dead peer does not produce unbounded noise.
@@ -133,10 +182,32 @@ export class ElectronIpcTransport implements Transport {
       /* command loss is not fatal */
     }
   }
+
+  async flush(): Promise<void> {
+    if (this.pending.size === 0) return;
+    const pending = Array.from(this.pending.values());
+    await Promise.race([
+      Promise.all(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, ElectronIpcTransport.DRAIN_MS)),
+    ]);
+  }
+
+  async close(): Promise<void> {
+    await this.flush();
+    if (this.ackListenerAttached && this.ackIpc?.removeListener && this.ackHandler) {
+      this.ackIpc.removeListener(this.channel, this.ackHandler);
+    }
+    this.ackListenerAttached = false;
+  }
 }
 
 export interface IpcReceiverOptions {
   channel?: string;
+  /**
+   * Electron webContents IDs allowed to change the main-process log level.
+   * When omitted, level commands are rejected.
+   */
+  allowedLevelCommandSenderIds?: number[];
 }
 /**
  * Subscriber entry tracked on globalThis so that multiple bundled copies of
@@ -177,6 +248,9 @@ export function registerIpcReceiver(
 ): () => void {
   const channel = options.channel ?? LOGRAIL_CHANNEL;
   const onLevelCommand = options.onLevelCommand;
+  const allowedSenderIds = options.allowedLevelCommandSenderIds?.length
+    ? new Set(options.allowedLevelCommandSenderIds)
+    : undefined;
   // `electron` is only present in a main process; resolve it lazily.
   const ipcMain = getElectron().ipcMain;
   const stateMap = _getElectronState();
@@ -185,9 +259,29 @@ export function registerIpcReceiver(
     // First subscriber for this channel — attach a single IPC handler that
     // fans out to all registered subscribers.
     const subscribers: _ElectronSubscriber[] = [];
-    const handler = (_event: unknown, payload: unknown): void => {
+    const handler = (event: unknown, payload: unknown): void => {
+      if (
+        payload &&
+        typeof payload === 'object' &&
+        (payload as { __lograilIpcEnvelope?: unknown }).__lograilIpcEnvelope === true &&
+        typeof (payload as { id?: unknown }).id === 'string'
+      ) {
+        const envelope = payload as { id: string; entry: LogEntry };
+        const sender = event as {
+          reply?: (channel: string, payload: unknown) => void;
+          sender?: { send?: (channel: string, payload: unknown) => void };
+        };
+        const ack = { __lograilAck: true, id: envelope.id };
+        if (typeof sender.reply === 'function') sender.reply(channel, ack);
+        else if (typeof sender.sender?.send === 'function') sender.sender.send(channel, ack);
+        payload = envelope.entry;
+      }
       const data = payload as LogEntry | LogLevelCommand;
       if (isLogLevelCommand(data)) {
+        const senderId = (event as { sender?: { id?: number } })?.sender?.id;
+        if (!allowedSenderIds || senderId === undefined || !allowedSenderIds.has(senderId)) {
+          return;
+        }
         for (const sub of subscribers) {
           sub.onLevelCommand?.(normalizeLevel(data.level));
         }

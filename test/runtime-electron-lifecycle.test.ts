@@ -13,6 +13,7 @@ import { getElectronApp } from '../src/runtime/electron-binding.js';
 function makeApp() {
   const handlers: Record<string, (...args: unknown[]) => void> = {};
   return {
+    quit: vi.fn(),
     on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
       handlers[event] = listener;
     }),
@@ -57,6 +58,26 @@ describe('createElectronLifecycle', () => {
     // The `flushed` flag guarantees the callback runs at most once: the first
     // event (before-quit) does the work and the second (will-quit) is a no-op.
     expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for flush completion before re-quitting', async () => {
+    const app = makeApp();
+    (getElectronApp as ReturnType<typeof vi.fn>).mockReturnValue(app);
+    const lc = createElectronLifecycle();
+    let resolveFlush: (() => void) | undefined;
+    lc.onFlushBeforeExit(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+    const preventDefault = vi.fn();
+    app.handlers['before-quit']({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(app.quit).not.toHaveBeenCalled();
+    resolveFlush?.();
+    await Promise.resolve();
+    expect(app.quit).toHaveBeenCalledOnce();
   });
 
   it('re-registers a fresh flush callback when the first registration is detached', () => {

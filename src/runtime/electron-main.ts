@@ -28,6 +28,11 @@ export interface ElectronMainRuntimeOptions {
    * to place them elsewhere.
    */
   receiveFromRenderer?: boolean;
+  /**
+   * WebContents IDs explicitly allowed to issue cross-process log-level commands.
+   * When omitted, level commands from renderers are rejected.
+   */
+  allowedLevelCommandSenderIds?: number[];
 }
 
 /**
@@ -128,6 +133,7 @@ export function createElectronMainRuntime(
       try {
         return registerIpcReceiver(ingest, {
           onLevelCommand,
+          allowedLevelCommandSenderIds: options.allowedLevelCommandSenderIds,
         });
       } catch {
         // `electron` not available (e.g. tests) — degrade to a no-op.

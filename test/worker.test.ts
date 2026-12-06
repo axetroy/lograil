@@ -33,9 +33,13 @@ describe('WorkerIpcTransport', () => {
     const transport = new WorkerIpcTransport();
     const entry = makeEntry();
     transport.write(entry, 'formatted');
-
     expect(postMessage).toHaveBeenCalledOnce();
-    expect(postMessage).toHaveBeenCalledWith({ __lograilWorker: true, entry });
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        __lograilWorkerEnvelope: true,
+        entry,
+      }),
+    );
 
     Object.defineProperty(globalThis, 'self', { value: originalSelf, configurable: true });
   });

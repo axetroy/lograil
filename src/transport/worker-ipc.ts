@@ -35,11 +35,69 @@ export class WorkerIpcTransport implements Transport {
   onError?: (err: unknown, entry: LogEntry) => void;
   private consecutiveFailures = 0;
   private breakerOpenUntil = 0;
+  private readonly pending = new Map<string, Promise<void>>();
+  private readonly pendingResolve = new Map<string, () => void>();
+  private ackListenerAttached = false;
+  private ackListener?: (event: unknown) => void;
+  private static nextDeliveryId = 0;
+  private static readonly DRAIN_MS = 5_000;
   private static readonly BREAK_AFTER = 5;
   private static readonly OPEN_MS = 5_000;
 
   constructor(options: WorkerIpcTransportOptions = {}) {
     this.name = options.name ?? 'worker-ipc';
+    const nodeParentPort = getWorkerParentPort();
+    const target =
+      (nodeParentPort as unknown as {
+        on?: (event: string, handler: (value: unknown) => void) => void;
+      } | null) ?? null;
+    if (target?.on && !this.ackListenerAttached) {
+      this.ackListener = (payload) => {
+        if (
+          payload &&
+          typeof payload === 'object' &&
+          (payload as { __lograilAck?: unknown }).__lograilAck === true &&
+          typeof (payload as { id?: unknown }).id === 'string'
+        ) {
+          const id = (payload as { id: string }).id;
+          this.pendingResolve.get(id)?.();
+          this.pendingResolve.delete(id);
+          this.pending.delete(id);
+        }
+      };
+      target.on('message', this.ackListener);
+      this.ackListenerAttached = true;
+    }
+    if (!this.ackListenerAttached && typeof globalThis !== 'undefined') {
+      const workerSelf = (
+        globalThis as {
+          self?: {
+            addEventListener?: (event: string, handler: (event: unknown) => void) => void;
+          };
+        }
+      ).self;
+      if (typeof workerSelf?.addEventListener === 'function') {
+        this.ackListener = (event) => {
+          const payload =
+            event && typeof event === 'object' && 'data' in event
+              ? (event as { data: unknown }).data
+              : event;
+          if (
+            payload &&
+            typeof payload === 'object' &&
+            (payload as { __lograilAck?: unknown }).__lograilAck === true &&
+            typeof (payload as { id?: unknown }).id === 'string'
+          ) {
+            const id = (payload as { id: string }).id;
+            this.pendingResolve.get(id)?.();
+            this.pendingResolve.delete(id);
+            this.pending.delete(id);
+          }
+        };
+        workerSelf.addEventListener('message', this.ackListener);
+        this.ackListenerAttached = true;
+      }
+    }
   }
 
   write(entry: LogEntry, _formatted: string): void {
@@ -56,7 +114,14 @@ export class WorkerIpcTransport implements Transport {
         (typeof self !== 'undefined' ? (self as unknown as MessageTarget) : null);
       if (target && typeof target.postMessage === 'function') {
         try {
-          target.postMessage({ __lograilWorker: true, entry });
+          const id = `worker:${++WorkerIpcTransport.nextDeliveryId}`;
+          let resolvePending: (() => void) | undefined;
+          const pending = new Promise<void>((resolve) => {
+            resolvePending = resolve;
+          });
+          this.pending.set(id, pending);
+          this.pendingResolve.set(id, () => resolvePending?.());
+          target.postMessage({ __lograilWorkerEnvelope: true, id, entry });
           this.consecutiveFailures = 0;
           this.breakerOpenUntil = 0;
         } catch {
@@ -100,8 +165,16 @@ export class WorkerIpcTransport implements Transport {
       /* postMessage unavailable — drop silently */
     }
   }
-  close(): void {
-    /* No-op. Worker lifecycle is managed by the Worker instance itself. */
+  async close(): Promise<void> {
+    await this.flush();
+  }
+  async flush(): Promise<void> {
+    if (this.pending.size === 0) return;
+    const pending = Array.from(this.pending.values());
+    await Promise.race([
+      Promise.all(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, WorkerIpcTransport.DRAIN_MS)),
+    ]);
   }
 }
 export interface WorkerReceiverOptions {
@@ -156,6 +229,19 @@ export function registerWorkerReceiver(
     if (
       data &&
       typeof data === 'object' &&
+      (data as { __lograilWorkerEnvelope?: unknown }).__lograilWorkerEnvelope === true &&
+      typeof (data as { id?: unknown }).id === 'string'
+    ) {
+      const envelope = data as { id: string; entry: LogEntry };
+      ingest(envelope.entry);
+      if (worker && 'postMessage' in worker && typeof worker.postMessage === 'function') {
+        worker.postMessage({ __lograilAck: true, id: envelope.id });
+      }
+      return;
+    }
+    if (
+      data &&
+      typeof data === 'object' &&
       '__lograilWorker' in data &&
       data.__lograilWorker === true &&
       'entry' in data
@@ -171,6 +257,7 @@ export function registerWorkerReceiver(
         on?: (event: string, handler: (data: unknown) => void) => void;
         off?: (event: string, handler: (data: unknown) => void) => void;
         removeListener?: (event: string, handler: (data: unknown) => void) => void;
+        postMessage?: (message: unknown) => void;
         onmessage?: never;
       }
     | undefined;
@@ -179,6 +266,17 @@ export function registerWorkerReceiver(
       // Node Worker instance — worker.on('message', handler)
       // Node passes raw data (not MessageEvent), so adapt:
       const nodeHandler = (data: unknown): void => {
+        if (
+          data &&
+          typeof data === 'object' &&
+          (data as { __lograilWorkerEnvelope?: unknown }).__lograilWorkerEnvelope === true &&
+          typeof (data as { id?: unknown }).id === 'string'
+        ) {
+          const envelope = data as { id: string; entry: LogEntry };
+          ingest(envelope.entry);
+          worker.postMessage?.({ __lograilAck: true, id: envelope.id });
+          return;
+        }
         if (isLogLevelCommand(data)) {
           onLevelCommand?.(normalizeLevel(data.level));
           return;
@@ -220,8 +318,28 @@ export function registerWorkerReceiver(
   if (!globalState) {
     // First subscriber — attach a single handler that fans out to all subscribers.
     const subscribers: _WorkerSubscriber[] = [];
+    const targetSelf = typeof self !== 'undefined' ? self : null;
     const globalHandler = (event: MessageEvent): void => {
       const data = event.data;
+      if (
+        data &&
+        typeof data === 'object' &&
+        (data as { __lograilWorkerEnvelope?: unknown }).__lograilWorkerEnvelope === true &&
+        typeof (data as { id?: unknown }).id === 'string'
+      ) {
+        const envelope = data as { id: string; entry: LogEntry };
+        for (const sub of subscribers) sub.ingest(envelope.entry);
+        if (
+          targetSelf &&
+          typeof (targetSelf as { postMessage?: unknown }).postMessage === 'function'
+        ) {
+          (targetSelf as { postMessage: (message: unknown) => void }).postMessage({
+            __lograilAck: true,
+            id: envelope.id,
+          });
+        }
+        return;
+      }
       if (
         data &&
         typeof data === 'object' &&
@@ -238,7 +356,6 @@ export function registerWorkerReceiver(
         }
       }
     };
-    const targetSelf = typeof self !== 'undefined' ? self : null;
     if (targetSelf) {
       targetSelf.addEventListener('message', globalHandler as EventListener);
       globalState = { subscribers, handler: globalHandler };
