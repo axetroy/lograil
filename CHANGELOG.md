@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.8
+
+### Patch Changes
+
+- 22f4e7d: Bound the default logger transport queue at 10,000 entries so direct singleton usage cannot accumulate an unbounded in-memory backlog. Set `maxQueueDepth: 0` explicitly to opt out.
+- d90fbf9: Add a 14-day default `maxAge` to Node and Electron main-process file transports, so default rotating logs do not retain history indefinitely.
+- d90fbf9: Prevent Electron renderer-routing metadata from leaking into console and file log output, while preserving main-process routing to the dedicated renderer log file.
+- 04ec30a: Prevent file-write queue poisoning, delay Electron quit while logs flush, add bounded cross-process drain support with acknowledgements, and restrict Electron level commands to explicitly authorized renderer senders.
+- e4a423c: Honor OTLP zero-retry configuration, format LiveTransport entries with the default line formatter, validate sampler values, and support custom Cluster IPC channels. Also correct async-context, level synchronization, and Electron IPC documentation.
+- 0b1001d: Fix secret redaction for Error objects and case variants, restore Node worker-thread IPC and receiver cleanup, preserve args and Error details in OTLP exports, send Syslog UDP datagrams through node:dgram, correct the Windows Event Log source option, and stabilize Electron binding fallback stubs.
+
 ## 0.1.7
 
 ### Patch Changes
