@@ -292,6 +292,16 @@ describe('Transport queue backpressure', () => {
     await logger.flush();
   });
 
+  it('uses a bounded default transport queue and allows explicit unlimited mode', () => {
+    const defaultLogger = new Logger({ transports: [new MemoryTransport()] });
+    const unlimitedLogger = new Logger({
+      transports: [new MemoryTransport()],
+      maxQueueDepth: 0,
+    });
+    expect((defaultLogger as unknown as { maxQueueDepth: number }).maxQueueDepth).toBe(10_000);
+    expect((unlimitedLogger as unknown as { maxQueueDepth: number }).maxQueueDepth).toBe(0);
+  });
+
   it('drops newest entry when transport queue limit is exceeded (global maxQueueDepth)', async () => {
     const dropped: string[] = [];
     const t = slowAsyncTransport(50, 3); // each write takes 50ms

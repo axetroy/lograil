@@ -164,7 +164,7 @@ flush，再释放插件并关闭传输器。在进程退出前调用它们，可
 settle，会被作为超时错误上报，因此 `flush()` / `destroy()` 总会 resolve。详见
 [配置](/zh/guide/configuration)。
 
-当设置了 `maxQueueDepth`（或传输器自身的 `queueLimit`）且 pending 队列深度达到上限时，最新条目会**立即被丢弃**并通过 `onError` 上报（`phase: 'transport'`）。此举防止慢 sink 导致内存无限增长；只有被丢弃的条目丢失，已在队列中的早期条目仍按顺序正常写入。
+当设置了 `maxQueueDepth`（或传输器自身的 `queueLimit`）且 pending 队列深度达到上限时，最新条目会**立即被丢弃**并通过 `onError` 上报（`phase: 'transport'`）。此举防止慢 sink 导致内存无限增长；只有被丢弃的条目丢失，已在队列中的早期条目仍按顺序正常写入。全局默认上限为 10,000 条；可显式设为 `maxQueueDepth: 0` 解除限制。
 
 ## 安全说明
 

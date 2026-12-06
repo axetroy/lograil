@@ -36,7 +36,7 @@ interface LoggerOptions {
    * 全局异步写入队列深度上限。当任意传输器的 pending 队列深度达到此值时，
    * 最新条目被丢弃并通过 `onError` 上报（`phase: 'transport'`）。
    * 若传输器同时设置了 `queueLimit`，两者取严格者。`0` 表示不启用全局限制
-   * （向后兼容）。默认 `0`。
+   * 。默认 `10_000`。
    */
   maxQueueDepth?: number;
   /**

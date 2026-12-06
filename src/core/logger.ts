@@ -165,7 +165,7 @@ export interface LoggerOptions {
    * reported via {@link LoggerErrorInfo} (`phase: 'transport'`, `source` set to
    * the transport name). A value of `0` disables the limit (backward-compatible).
    * Applied after each transport's own `queueLimit` if both are set — the tighter
-   * bound wins. Default `0` (unlimited).
+   * bound wins. Default `10_000`.
    */
   maxQueueDepth?: number;
   /**
@@ -284,7 +284,7 @@ export class Logger implements LoggerMethods {
   private onLoggerError?: LoggerErrorHandler;
   private writeTimeoutMs!: number;
   private flushTimeoutMs!: number;
-  private maxQueueDepth = 0;
+  private maxQueueDepth = 10_000;
   private scopeFilter?: NamespaceFilter;
   /** True for loggers created via `scope`/`child` (share the parent's plumbing). */
   private isChild = false;
@@ -340,7 +340,7 @@ export class Logger implements LoggerMethods {
     this.onLoggerError = options.onError;
     this.writeTimeoutMs = options.writeTimeoutMs ?? 5000;
     this.flushTimeoutMs = options.flushTimeoutMs ?? 2000;
-    this.maxQueueDepth = options.maxQueueDepth ?? 0;
+    this.maxQueueDepth = options.maxQueueDepth ?? 10_000;
     // Wire the pipeline/plugin error sinks into the unified handler.
     this.pipeline.onError = (err, info) => this.reportError(info.phase, err, info.entry);
     this.plugins.onError = (name, err, entry) => this.reportError('plugin', err, entry, name);
