@@ -38,7 +38,7 @@ interface LoggerOptions {
    * pending queue depth reaches this value, the newest entry is dropped and
    * reported via `onError` (`phase: 'transport'`). A transport's own
    * `queueLimit` takes precedence when both are set — the tighter bound wins.
-   * `0` disables the global limit (backward-compatible). Default `0`.
+   * `0` disables the global limit. Default `10_000`.
    */
   maxQueueDepth?: number;
   /**

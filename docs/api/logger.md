@@ -190,6 +190,7 @@ depth reaches that value, the newest entry is **dropped immediately** and report
 via `onError` (`phase: 'transport'`). This prevents unbounded memory growth when
 a sink is slow — only the dropped entry is lost; earlier entries in the queue
 continue to be written in order.
+The default global limit is 10,000 entries. Set `maxQueueDepth: 0` to disable it explicitly.
 
 ## Security note
 
