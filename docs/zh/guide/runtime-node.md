@@ -31,6 +31,7 @@ logger.info('server started', { port: 3000 });
 | `maxSize` | 10 MB | 单文件大小（活动文件） |
 | `maxFiles` | 14 | 保留的日文件数（约两周） |
 | `maxTotalSize` | 200 MB | 所有属主文件的绝对磁盘上限 |
+| `maxAge` | 14 天 | 删除超过 14 天的历史文件 |
 
 所有上限均可通过 `fileTransportOptions` 调整或放开：
 

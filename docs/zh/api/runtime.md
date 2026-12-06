@@ -79,7 +79,7 @@ createElectronRendererRuntime(options?);
 | Electron 渲染进程    | `ConsoleTransport`（经由 IPC 转发到主进程）                 |
 
 **磁盘安全默认值**：Node 与 Electron 主进程的默认文件传输器自带容量上限，零配置也不会吃满磁盘——
-单文件最多 10 MB（`maxSize`）、保留约两周的按日文件（`maxFiles: 14`）、所有日志文件总体积最多 200 MB（`maxTotalSize`）。
+单文件最多 10 MB（`maxSize`）、保留约两周的按日文件（`maxFiles: 14`）或按年龄保留 14 天（`maxAge: 14 * 24 * 60 * 60 * 1000`）、所有日志文件总体积最多 200 MB（`maxTotalSize`）。
 全部可通过 `fileTransportOptions` 覆盖。
 
 ## Web 运行时

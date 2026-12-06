@@ -55,19 +55,24 @@ describe('createElectronMainRuntime', () => {
         maxSize: 10 * 1024 * 1024,
         maxFiles: 14,
         maxTotalSize: 200 * 1024 * 1024,
+        maxAge: 14 * 24 * 60 * 60 * 1000,
       });
     }
   });
 
   it('lets fileTransportOptions override the disk-safety defaults', () => {
     const rt = createElectronMainRuntime({
-      fileTransportOptions: { maxFiles: 3, maxTotalSize: 1024 },
+      fileTransportOptions: { maxFiles: 3, maxTotalSize: 1024, maxAge: 86_400_000 },
     });
     const files = rt
       .defaultTransports()
       .filter((t): t is FileTransport => t instanceof FileTransport);
     for (const f of files) {
-      expect(f.caps).toMatchObject({ maxFiles: 3, maxTotalSize: 1024 });
+      expect(f.caps).toMatchObject({
+        maxFiles: 3,
+        maxTotalSize: 1024,
+        maxAge: 86_400_000,
+      });
     }
   });
 

@@ -41,7 +41,7 @@ renderer** it logs to the console (renderers forward to the main process over
 IPC when running in Electron).
 
 The default file transport is disk-safe out of the box: at most 10 MB per file,
-about two weeks of daily files, and 200 MB total. Tune or lift these caps via
+about two weeks of daily files (14 days), and 200 MB total. Tune or lift these caps via
 `fileTransportOptions` (see [Runtime](/api/runtime)).
 
 ::: warning Single process-wide instance

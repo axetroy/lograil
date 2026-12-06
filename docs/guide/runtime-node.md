@@ -35,6 +35,7 @@ will never eat the disk:
 | `maxSize` | 10 MB | per-file size (active file) |
 | `maxFiles` | 14 | daily buckets kept (~2 weeks) |
 | `maxTotalSize` | 200 MB | absolute disk ceiling for all owned files |
+| `maxAge` | 14 days | history files older than 14 days are deleted |
 
 All caps can be lifted or tuned via `fileTransportOptions`:
 
