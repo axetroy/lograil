@@ -31,6 +31,7 @@ export interface ClusterIpcTransportOptions {
 export class ClusterIpcTransport implements Transport {
   readonly name: string;
   private readonly channel: string;
+  private readonly pending = new Set<Promise<void>>();
   /** Optional hook, forwarded to the logger when the breaker opens. */
   onError?: (err: unknown, entry: LogEntry) => void;
   private consecutiveFailures = 0;
@@ -61,7 +62,14 @@ export class ClusterIpcTransport implements Transport {
           this.channel === CLUSTER_IPC_CHANNEL
             ? entry
             : { __lograilCluster: true, channel: this.channel, entry };
+        let resolvePending: () => void = () => {};
+        const pending = new Promise<void>((resolve) => {
+          resolvePending = resolve;
+        });
+        this.pending.add(pending);
         proc.send(message, (err?: Error) => {
+          this.pending.delete(pending);
+          resolvePending();
           if (err) {
             if (breakerOpen) {
               // Still failing while the breaker is open — extend the window
@@ -120,8 +128,11 @@ export class ClusterIpcTransport implements Transport {
     }
   }
 
-  close(): void {
-    /* No-op. Worker lifecycle is managed by the cluster module. */
+  async close(): Promise<void> {
+    await this.flush();
+  }
+  async flush(): Promise<void> {
+    await Promise.all(Array.from(this.pending));
   }
 }
 

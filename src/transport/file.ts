@@ -79,6 +79,7 @@ export class FileTransport implements Transport {
   private closed = false;
   private handle: Awaited<ReturnType<typeof open>> | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private writeFailure: unknown;
   private ownedScanned = false;
   // Throttled periodic capacity check (in addition to the mandatory check that
   // runs after every rotation): inspect at most once per `PERIODIC_EVERY`
@@ -272,6 +273,7 @@ export class FileTransport implements Transport {
         await handle.write(line);
       })
       .catch((err) => {
+        this.writeFailure ??= err;
         // Report every write error so the user can detect disk-full, EPERM, etc.
         // Re-throw after reporting so that the returned promise (stored in
         // `this.queue`) still rejects — otherwise `flush()` / `close()` would
@@ -289,18 +291,31 @@ export class FileTransport implements Transport {
         }
         throw err;
       });
-    this.queue = task;
+    this.queue = task.catch(() => undefined);
     return task;
   }
 
   async flush(): Promise<void> {
     await this.queue;
+    if (this.writeFailure !== undefined) {
+      const err = this.writeFailure;
+      this.writeFailure = undefined;
+      throw err;
+    }
   }
 
   async close(): Promise<void> {
-    await this.queue;
-    await this.closeHandle();
-    this.rotator.reset();
-    this.closed = true;
+    try {
+      await this.queue;
+    } finally {
+      await this.closeHandle();
+      this.rotator.reset();
+      this.closed = true;
+    }
+    if (this.writeFailure !== undefined) {
+      const err = this.writeFailure;
+      this.writeFailure = undefined;
+      throw err;
+    }
   }
 }

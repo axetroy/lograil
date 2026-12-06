@@ -29,17 +29,26 @@ export function createElectronLifecycle(): LifecycleHooks {
       // callback runs at most once — the first event (usually `before-quit`)
       // does the work and the second (if it fires after the first has already
       // settled) is a no-op.
+      let flushing = false;
       let flushed = false;
-      const flushOnce = (): void => {
+      let quitRequested = false;
+      const flushOnce = (event?: { preventDefault?: () => void }): void => {
         if (flushed) return;
-        flushed = true;
-        void cb();
+        event?.preventDefault?.();
+        if (flushing) return;
+        flushing = true;
+        quitRequested = true;
+        void Promise.resolve(cb()).finally(() => {
+          flushing = false;
+          flushed = true;
+          if (quitRequested && typeof app.quit === 'function') app.quit();
+        });
       };
-      const onBeforeQuit = (): void => {
-        flushOnce();
+      const onBeforeQuit = (event: { preventDefault?: () => void }): void => {
+        flushOnce(event);
       };
-      const onWillQuit = (): void => {
-        flushOnce();
+      const onWillQuit = (event: { preventDefault?: () => void }): void => {
+        flushOnce(event);
       };
       app.on('before-quit', onBeforeQuit);
       app.on('will-quit', onWillQuit);

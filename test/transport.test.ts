@@ -274,7 +274,15 @@ describe('ElectronIpcTransport - injected ipcRenderer', () => {
     const t = new ElectronIpcTransport({ channel: 'test:log', ipcRenderer });
     const entry = makeEntry({ message: 'bridge' });
     t.write(entry, '');
-    expect(sent).toEqual([['test:log', entry]]);
+    expect(sent).toEqual([
+      [
+        'test:log',
+        expect.objectContaining({
+          __lograilIpcEnvelope: true,
+          entry,
+        }),
+      ],
+    ]);
   });
 
   it('prefers the injected sender over the ambient electron module', () => {

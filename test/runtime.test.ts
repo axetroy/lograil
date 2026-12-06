@@ -208,7 +208,15 @@ describe('Electron renderer runtime', () => {
       metadata: {},
     };
     ipc!.write(entry, 'x');
-    expect(sent).toEqual([['lograil:log', expect.objectContaining({ message: 'x' })]]);
+    expect(sent).toEqual([
+      [
+        'lograil:log',
+        expect.objectContaining({
+          __lograilIpcEnvelope: true,
+          entry: expect.objectContaining({ message: 'x' }),
+        }),
+      ],
+    ]);
   });
 });
 
