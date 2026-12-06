@@ -18,9 +18,11 @@ import {
   registerIpcReceiver,
   LOGRAIL_CHANNEL,
   RENDERER_PROCESS_MARKER,
+  RENDERER_PROCESS_SYMBOL,
 } from '../src/transport/electron-ipc.js';
 import type { LogEntry } from '../src/types.js';
 import { LOG_LEVELS } from '../src/types.js';
+import { createLineFormatter, createJsonFormatter } from '../src/pipeline/formatter.js';
 
 function entry(): LogEntry {
   return {
@@ -80,12 +82,14 @@ describe('ElectronIpcTransport (electron present)', () => {
 
     expect(on).toHaveBeenCalledWith(LOGRAIL_CHANNEL, expect.any(Function));
     const handler = on.mock.calls[0][1] as (event: unknown, entry: LogEntry) => void;
-    const received = entry();
-    handler({}, received);
+    const originalEntry = entry();
+    handler({}, originalEntry);
     expect(ingest).toHaveBeenCalledTimes(1);
     // Renderer entries are marked so the main runtime can route them to a
     // dedicated renderer log file.
-    expect(ingest.mock.calls[0][0].metadata[RENDERER_PROCESS_MARKER]).toBe('renderer');
+    const markedEntry = ingest.mock.calls[0][0] as LogEntry & Record<symbol, unknown>;
+    expect(markedEntry[RENDERER_PROCESS_SYMBOL]).toBe('renderer');
+    expect(markedEntry.metadata).not.toHaveProperty(RENDERER_PROCESS_MARKER);
     unregister();
     expect(removeListener).toHaveBeenCalledWith(LOGRAIL_CHANNEL, handler);
   });
@@ -101,9 +105,11 @@ describe('ElectronIpcTransport (electron present)', () => {
     ) => void;
     handler({}, entry());
     expect(ingest).toHaveBeenCalledTimes(1);
-    const received = ingest.mock.calls[0][0] as LogEntry;
+    const received = ingest.mock.calls[0][0] as LogEntry & Record<symbol, unknown>;
     expect(received.message).toBe('hi');
-    expect(received.metadata[RENDERER_PROCESS_MARKER]).toBe('renderer');
+    expect(received[RENDERER_PROCESS_SYMBOL]).toBe('renderer');
+    expect(createLineFormatter()(received)).not.toContain(RENDERER_PROCESS_MARKER);
+    expect(createJsonFormatter()(received)).not.toContain(RENDERER_PROCESS_MARKER);
   });
 
   it('receiver routes level commands to onLevelCommand callback', () => {

@@ -1,9 +1,14 @@
 import type { RuntimeAdapter } from './adapter.js';
+import type { LogEntry } from '../types.js';
 import type { Transport } from '../transport/transport.js';
 import { ConsoleTransport } from '../transport/console.js';
 import type { RotateTimeOptions } from '../transport/file.js';
 import { FileTransport } from '../transport/file.js';
-import { registerIpcReceiver, RENDERER_PROCESS_MARKER } from '../transport/electron-ipc.js';
+import {
+  registerIpcReceiver,
+  RENDERER_PROCESS_MARKER,
+  RENDERER_PROCESS_SYMBOL,
+} from '../transport/electron-ipc.js';
 import { getElectronApp } from './electron-binding.js';
 import { createElectronLifecycle } from './electron-lifecycle.js';
 import { tmpdir } from '../shims/index.js';
@@ -85,7 +90,10 @@ export function createElectronMainRuntime(
             ...DEFAULT_FILE_CAPS,
             // Main-process entries only: renderer entries are routed to the
             // dedicated renderer log file below.
-            filter: (entry) => entry.metadata?.[RENDERER_PROCESS_MARKER] !== 'renderer',
+            filter: (entry) =>
+              (entry as LogEntry & { [RENDERER_PROCESS_SYMBOL]?: string })[
+                RENDERER_PROCESS_SYMBOL
+              ] !== 'renderer' && entry.metadata?.[RENDERER_PROCESS_MARKER] !== 'renderer',
             ...options.fileTransportOptions,
           }),
         );
@@ -101,7 +109,10 @@ export function createElectronMainRuntime(
               // disk; explicit `fileTransportOptions` values win.
               ...DEFAULT_FILE_CAPS,
               // Renderer entries only.
-              filter: (entry) => entry.metadata?.[RENDERER_PROCESS_MARKER] === 'renderer',
+              filter: (entry) =>
+                (entry as LogEntry & { [RENDERER_PROCESS_SYMBOL]?: string })[
+                  RENDERER_PROCESS_SYMBOL
+                ] === 'renderer' || entry.metadata?.[RENDERER_PROCESS_MARKER] === 'renderer',
               ...options.fileTransportOptions,
             }),
           );

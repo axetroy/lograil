@@ -19,7 +19,7 @@ vi.mock('../src/runtime/electron-binding.js', () => ({
 import { createElectronMainRuntime } from '../src/runtime/electron-main.js';
 import { ConsoleTransport } from '../src/transport/console.js';
 import { FileTransport } from '../src/transport/file.js';
-import { RENDERER_PROCESS_MARKER } from '../src/transport/electron-ipc.js';
+import { RENDERER_PROCESS_MARKER, RENDERER_PROCESS_SYMBOL } from '../src/transport/electron-ipc.js';
 import type { LogEntry } from '../src/types.js';
 
 describe('createElectronMainRuntime', () => {
@@ -142,7 +142,8 @@ describe('createElectronMainRuntime', () => {
       ...mainEntry,
       message: 'from renderer',
       metadata: { [RENDERER_PROCESS_MARKER]: 'renderer' },
-    };
+    } as unknown as LogEntry & Record<symbol, unknown>;
+    (rendererEntry as LogEntry & Record<symbol, unknown>)[RENDERER_PROCESS_SYMBOL] = 'renderer';
 
     expect(mainFile.filter?.(mainEntry)).toBe(true);
     expect(mainFile.filter?.(rendererEntry)).toBe(false);

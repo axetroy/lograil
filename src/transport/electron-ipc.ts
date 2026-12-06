@@ -22,6 +22,8 @@ export const LOGRAIL_CHANNEL = 'lograil:log';
  * route those entries to a dedicated renderer log file.
  */
 export const RENDERER_PROCESS_MARKER = '__lograilProcess';
+/** Internal routing marker that is not part of user-visible metadata. */
+export const RENDERER_PROCESS_SYMBOL = Symbol.for('lograil:electron:renderer');
 
 export interface ElectronIpcTransportOptions {
   /** IPC channel used to reach the main process. */
@@ -193,11 +195,13 @@ export function registerIpcReceiver(
       }
       const entry = data as LogEntry;
       for (const sub of subscribers) {
-        // Copy-on-write: mark renderer-origin without mutating a shared/frozen entry.
-        sub.ingest({
-          ...entry,
-          metadata: { ...entry.metadata, [RENDERER_PROCESS_MARKER]: 'renderer' },
-        });
+        // Copy-on-write: mark renderer-origin with a Symbol outside the
+        // user-visible metadata, so formatters/transports never render it.
+        const marked = { ...entry } as LogEntry & {
+          [RENDERER_PROCESS_SYMBOL]: 'renderer';
+        };
+        marked[RENDERER_PROCESS_SYMBOL] = 'renderer';
+        sub.ingest(marked);
       }
     };
     ipcMain.on(channel, handler);
