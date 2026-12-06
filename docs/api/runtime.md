@@ -88,7 +88,8 @@ createElectronRendererRuntime(options?);
 
 **Disk-safety defaults**: the default file transport on Node and Electron main
 ships with capacity caps so a zero-config logger never eats the disk — at most
-10 MB per file (`maxSize`), about two weeks of daily files (`maxFiles: 14`),
+10 MB per file (`maxSize`), about two weeks of daily files (`maxFiles: 14`) or
+14 days by age (`maxAge: 14 * 24 * 60 * 60 * 1000`),
 and 200 MB total across all log files (`maxTotalSize`). Override any of them
 via `fileTransportOptions`.
 

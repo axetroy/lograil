@@ -19,7 +19,7 @@ vi.mock('../src/runtime/electron-binding.js', () => ({
 import { createElectronMainRuntime } from '../src/runtime/electron-main.js';
 import { ConsoleTransport } from '../src/transport/console.js';
 import { FileTransport } from '../src/transport/file.js';
-import { RENDERER_PROCESS_MARKER } from '../src/transport/electron-ipc.js';
+import { RENDERER_PROCESS_MARKER, RENDERER_PROCESS_SYMBOL } from '../src/transport/electron-ipc.js';
 import type { LogEntry } from '../src/types.js';
 
 describe('createElectronMainRuntime', () => {
@@ -55,19 +55,24 @@ describe('createElectronMainRuntime', () => {
         maxSize: 10 * 1024 * 1024,
         maxFiles: 14,
         maxTotalSize: 200 * 1024 * 1024,
+        maxAge: 14 * 24 * 60 * 60 * 1000,
       });
     }
   });
 
   it('lets fileTransportOptions override the disk-safety defaults', () => {
     const rt = createElectronMainRuntime({
-      fileTransportOptions: { maxFiles: 3, maxTotalSize: 1024 },
+      fileTransportOptions: { maxFiles: 3, maxTotalSize: 1024, maxAge: 86_400_000 },
     });
     const files = rt
       .defaultTransports()
       .filter((t): t is FileTransport => t instanceof FileTransport);
     for (const f of files) {
-      expect(f.caps).toMatchObject({ maxFiles: 3, maxTotalSize: 1024 });
+      expect(f.caps).toMatchObject({
+        maxFiles: 3,
+        maxTotalSize: 1024,
+        maxAge: 86_400_000,
+      });
     }
   });
 
@@ -137,7 +142,8 @@ describe('createElectronMainRuntime', () => {
       ...mainEntry,
       message: 'from renderer',
       metadata: { [RENDERER_PROCESS_MARKER]: 'renderer' },
-    };
+    } as unknown as LogEntry & Record<symbol, unknown>;
+    (rendererEntry as LogEntry & Record<symbol, unknown>)[RENDERER_PROCESS_SYMBOL] = 'renderer';
 
     expect(mainFile.filter?.(mainEntry)).toBe(true);
     expect(mainFile.filter?.(rendererEntry)).toBe(false);

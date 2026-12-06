@@ -66,18 +66,23 @@ describe('Node runtime', () => {
       maxSize: 10 * 1024 * 1024,
       maxFiles: 14,
       maxTotalSize: 200 * 1024 * 1024,
+      maxAge: 14 * 24 * 60 * 60 * 1000,
     });
   });
 
   it('lets fileTransportOptions override the disk-safety defaults', () => {
     const rt = createNodeRuntime({
       appName: 'myapp',
-      fileTransportOptions: { maxFiles: 3, maxTotalSize: 1024 },
+      fileTransportOptions: { maxFiles: 3, maxTotalSize: 1024, maxAge: 86_400_000 },
     });
     const file = rt
       .defaultTransports()
       .find((t): t is FileTransport => t instanceof FileTransport)!;
-    expect(file.caps).toMatchObject({ maxFiles: 3, maxTotalSize: 1024 });
+    expect(file.caps).toMatchObject({
+      maxFiles: 3,
+      maxTotalSize: 1024,
+      maxAge: 86_400_000,
+    });
   });
 
   it('adds a file transport named after appName', () => {
