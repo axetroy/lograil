@@ -64,6 +64,10 @@ common secret / PII keys — `DEFAULT_SENSITIVE_KEYS` (passwords, tokens, API ke
 `authorization`, `cookie`, private keys, `sessionId`, `csrf`, `otp`, `ssn`, …). Pass
 an explicit list to override the default.
 
+By default, Error messages, stacks and causes are preserved for diagnosis.
+Sensitive-named properties on errors are still redacted, but arbitrary text
+inside an error message or stack is not scanned for secrets.
+
 ### Serializers
 
 ```ts

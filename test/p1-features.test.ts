@@ -147,16 +147,34 @@ describe('P1: default serializers & redaction', () => {
     });
   });
 
-  it('default redaction redacts Error message, stack and cause', () => {
+  it('default redaction preserves Error message, stack and cause', () => {
     const proc = createRedactProcessor();
     const cause = new Error('root secret');
     const error = new Error('Authorization: Bearer secret', { cause });
     const out = proc(entry('error', { error }));
     expect(out.error).toBe(error);
     const redacted = getRedactedError(error) as Error;
-    expect(redacted.message).toBe('[REDACTED]');
-    expect(redacted.stack).toBe('[REDACTED]');
-    expect(redacted.cause).toBe('[REDACTED]');
+    expect(redacted.message).toBe('Authorization: Bearer secret');
+    expect(redacted.stack).toContain('Authorization: Bearer secret');
+    expect((redacted.cause as Error).message).toBe('root secret');
+  });
+
+  it('preserves Error diagnostics while redacting sensitive Error properties', () => {
+    const proc = createRedactProcessor();
+    const cause = new Error('Root cause');
+    const error = Object.assign(new Error('Request failed', { cause }), {
+      password: 'secret',
+    });
+    const out = proc(entry('error', { error }));
+    const redacted = getRedactedError(out.error) as Error & {
+      cause?: Error;
+      password?: string;
+    };
+
+    expect(redacted.message).toBe('Request failed');
+    expect(redacted.stack).toContain('Request failed');
+    expect(redacted.cause?.message).toBe('Root cause');
+    expect(redacted.password).toBe('[REDACTED]');
   });
 });
 

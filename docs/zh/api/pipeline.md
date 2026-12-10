@@ -51,6 +51,9 @@ function createSerializeProcessor(serializers: Record<string, Serializer>): Proc
 
 `createRedactProcessor` 不传 `keys` 时，会对一组内置的常见机密 / PII 键脱敏——即 `DEFAULT_SENSITIVE_KEYS`（密码、token、API key、`authorization`、`cookie`、私钥、`sessionId`、`csrf`、`otp`、`ssn` 等）。传入显式列表会覆盖默认值。
 
+默认情况下会保留 Error 的 message、stack 和 cause，方便排查问题。
+Error 上名为敏感字段的属性仍会脱敏，但不会扫描错误消息或堆栈中的任意文本来查找密钥。
+
 ### 序列化器（Serializers）
 
 ```ts

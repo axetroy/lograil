@@ -209,6 +209,11 @@ default key list covers `password`, `token`, `apiKey`, `authorization`, `cookie`
 `secretKey`, `webhookSecret`, `cvv`, `pin` and more. Existing pipeline
 processors are preserved, and redaction runs after any existing processors.
 
+For diagnosis, the default redactor preserves `Error.message`, `Error.stack` and
+`Error.cause`. It still redacts sensitive-named properties on errors, but does
+not scan arbitrary text inside error messages or stacks. Avoid putting secrets
+in thrown error text, or add a custom processor if your application needs that.
+
 > **Beware of false positives:** keys like `token` or `password` that appear in
 > non-secret business data (e.g. `passwordResetCode`, `csrfToken` already covered,
 > a user field literally named `token`) will also be redacted. Pass an explicit

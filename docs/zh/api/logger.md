@@ -182,6 +182,10 @@ const logger = createLogger({ secure: false });
 `webhookSecret`、`cvv`、`pin` 等。已有的管线处理器不受影响，
 脱敏会在这些现有处理器之后执行。
 
+为方便排查，默认脱敏器会保留 `Error.message`、`Error.stack` 和
+`Error.cause`。Error 对象上名为 password、token 等敏感字段仍会按字段名脱敏，
+但不会扫描异常文本中的任意字符串。请勿把密钥写入异常消息；如有需要，可添加自定义处理器。
+
 > **注意误脱敏：** 字段名如 `token`、`password` 若出现在非机密业务数据中
 > （例如 `passwordResetCode`，或用户字段就叫 `token`）也会被替换为 `[REDACTED]`。
 > 若默认列表过宽，可传入显式列表覆盖：

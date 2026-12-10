@@ -36,11 +36,17 @@ async function capture(fn: (log: Logger) => void): Promise<LogEntry[]> {
   return cap.entries;
 }
 
+function snapshotError(): Error {
+  const error = new Error('boom');
+  error.stack = 'Error: boom\n    at <snapshot>';
+  return error;
+}
+
 describe('snapshot: structured LogEntry', () => {
   it('info entry with object arg, context and error', async () => {
     const entries = await capture((log) => {
       log.setContext('app', 'demo');
-      log.info('user logged in', { userId: 42 }, new Error('boom'));
+      log.info('user logged in', { userId: 42 }, snapshotError());
     });
     expect(entries[0]).toMatchSnapshot();
   });
@@ -58,7 +64,7 @@ describe('snapshot: formatter rendering', () => {
   it('line formatter', async () => {
     const [e] = await capture((log) => {
       log.setContext('app', 'demo');
-      log.info('user logged in', { userId: 42 }, new Error('boom'));
+      log.info('user logged in', { userId: 42 }, snapshotError());
     });
     expect(createLineFormatter()(e)).toMatchSnapshot();
   });
@@ -66,7 +72,7 @@ describe('snapshot: formatter rendering', () => {
   it('json formatter', async () => {
     const [e] = await capture((log) => {
       log.setContext('app', 'demo');
-      log.info('user logged in', { userId: 42 }, new Error('boom'));
+      log.info('user logged in', { userId: 42 }, snapshotError());
     });
     expect(createJsonFormatter()(e)).toMatchSnapshot();
   });

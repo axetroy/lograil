@@ -73,7 +73,6 @@ function redactNode(
   matchers: Matcher[],
   replacement: unknown,
   seen: WeakMap<object, unknown>,
-  redactAllErrors = false,
 ): unknown {
   if (node !== null && typeof node === 'object' && seen.has(node)) {
     return seen.get(node);
@@ -86,11 +85,11 @@ function redactNode(
     const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
       const current = field === 'cause' ? error.cause : error[field];
       path.push(field);
-      const matched = redactAllErrors && field !== 'name' ? true : matchers.some((m) => m(path));
+      const matched = matchers.some((m) => m(path));
       const value = matched
         ? replacement
         : field === 'cause'
-          ? redactNode(current, path, matchers, replacement, seen, redactAllErrors)
+          ? redactNode(current, path, matchers, replacement, seen)
           : current;
       path.pop();
       if (field === 'cause' && current === undefined) return;
@@ -111,14 +110,7 @@ function redactNode(
       const matched = matchers.some((m) => m(path));
       const value = matched
         ? replacement
-        : redactNode(
-            error[key as keyof typeof error],
-            path,
-            matchers,
-            replacement,
-            seen,
-            redactAllErrors,
-          );
+        : redactNode(error[key as keyof typeof error], path, matchers, replacement, seen);
       path.pop();
       Object.defineProperty(out, key, {
         value,
@@ -139,7 +131,7 @@ function redactNode(
         out[i] = replacement;
         changed = true;
       } else {
-        const r = redactNode(node[i], path, matchers, replacement, seen, redactAllErrors);
+        const r = redactNode(node[i], path, matchers, replacement, seen);
         out[i] = r;
         if (r !== node[i]) changed = true;
       }
@@ -160,7 +152,7 @@ function redactNode(
         out.set(key, replacement);
         changed = true;
       } else {
-        const r = redactNode(value, path, matchers, replacement, seen, redactAllErrors);
+        const r = redactNode(value, path, matchers, replacement, seen);
         out.set(key, r);
         if (r !== value) changed = true;
       }
@@ -181,7 +173,7 @@ function redactNode(
         out.add(replacement);
         changed = true;
       } else {
-        const r = redactNode(value, path, matchers, replacement, seen, redactAllErrors);
+        const r = redactNode(value, path, matchers, replacement, seen);
         out.add(r);
         if (r !== value) changed = true;
       }
@@ -213,7 +205,7 @@ function redactNode(
         });
         changed = true;
       } else {
-        const r = redactNode(v, path, matchers, replacement, seen, redactAllErrors);
+        const r = redactNode(v, path, matchers, replacement, seen);
         if (k === '__proto__') {
           Object.defineProperty(out, k, {
             value: r,
@@ -330,31 +322,23 @@ export function createRedactProcessor(
   if (effectiveKeys.length === 0) return identityProcessor;
   const matchers = effectiveKeys.map(compileMatcher);
   return (entry) => {
-    const context = redactNode(
-      entry.context,
-      [],
-      matchers,
-      replacement,
-      new WeakMap(),
-      usingDefaultKeys,
-    ) as Record<string, unknown>;
-    const metadata = redactNode(
-      entry.metadata,
-      [],
-      matchers,
-      replacement,
-      new WeakMap(),
-      usingDefaultKeys,
-    ) as Record<string, unknown>;
+    const context = redactNode(entry.context, [], matchers, replacement, new WeakMap()) as Record<
+      string,
+      unknown
+    >;
+    const metadata = redactNode(entry.metadata, [], matchers, replacement, new WeakMap()) as Record<
+      string,
+      unknown
+    >;
     let argsChanged = false;
     const args = entry.args.map((a) => {
-      const r = redactNode(a, [], matchers, replacement, new WeakMap(), usingDefaultKeys);
+      const r = redactNode(a, [], matchers, replacement, new WeakMap());
       if (r !== a) argsChanged = true;
       return r;
     });
     if (entry.error instanceof Error) {
       const seen = new WeakMap<object, unknown>();
-      redactNode(entry.error, [], matchers, replacement, seen, usingDefaultKeys);
+      redactNode(entry.error, [], matchers, replacement, seen);
     }
     if (context === entry.context && metadata === entry.metadata && !argsChanged) {
       return entry;
