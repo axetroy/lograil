@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.9
+
+### Patch Changes
+
+- 0911749: Preserve Error messages, stacks, and causes when default redaction is enabled.
+
 ## 0.1.8
 
 ### Patch Changes
