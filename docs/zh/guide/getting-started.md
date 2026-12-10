@@ -4,16 +4,16 @@
 
 ::: code-group
 
+```bash [pnpm]
+pnpm add lograil
+```
+
 ```bash [npm]
 npm install lograil
 ```
 
 ```bash [yarn]
 yarn add lograil
-```
-
-```bash [pnpm]
-pnpm add lograil
 ```
 
 ```bash [bun]

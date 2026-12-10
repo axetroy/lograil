@@ -1,6 +1,6 @@
 # Releasing
 
-Every change intended for publication should include a Changeset. Run `yarn changeset` in your branch and commit the generated file with the change.
+Every change intended for publication should include a Changeset. Run `pnpm changeset` in your branch and commit the generated file with the change.
 
 When changesets reach `main`, GitHub Actions opens or updates a **Version Packages** pull request. Merging that pull request publishes the package to npm and deploys the latest docs.
 

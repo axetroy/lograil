@@ -10,7 +10,7 @@ Benchmarks use [vitest bench](https://vitest.dev/api/#benchmark). Run them from
 the repo root:
 
 ```bash
-npm run bench          # or: npx vitest bench --run
+pnpm bench             # or: pnpm exec vitest bench --run
 ```
 
 Each case reports **hz** (operations per second) — higher is better — plus
@@ -22,7 +22,7 @@ filtering and entry construction rather than disk/console cost.
 
 Measured on Node.js v24 (x64) with the no-op (do-nothing) transport. Numbers vary by machine
 and will drift run to run — treat them as **relative** comparisons, not
-guarantees. Rerun `npm run bench` on your own hardware for authoritative figures.
+guarantees. Rerun `pnpm bench` on your own hardware for authoritative figures.
 
 | Case | Throughput |
 | --- | --- |
@@ -37,7 +37,7 @@ guarantees. Rerun `npm run bench` on your own hardware for authoritative figures
 `pino` is the go-to ultra-fast logger for **pure Node.js**. `lograil` targets a
 different envelope — Electron (main + renderer) and the Web — so a raw Node
 throughput race is only half the story. The table is a **capability** comparison;
-for raw ops/sec rerun `npm run bench` and compare against `pino` on your hardware.
+for raw ops/sec rerun `pnpm bench` and compare against `pino` on your hardware.
 
 | Dimension | `lograil` | `pino` |
 | --- | --- | --- |
@@ -66,8 +66,8 @@ Electron shell that talks to it.
 ## Where these results are published
 
 The numbers above are committed to this page and **shipped with the docs** — every
-`yarn docs:build` (and the versioned docs deployed on each release) includes them.
-To refresh them, run `npm run bench` and paste the `hz`/latency output into this
+`pnpm docs:build` (and the versioned docs deployed on each release) includes them.
+To refresh them, run `pnpm bench` and paste the `hz`/latency output into this
 table. They are intentionally *indicative*: rerun on your own hardware for
 authoritative figures.
 

@@ -8,7 +8,7 @@
 基准测试基于 [vitest bench](https://vitest.dev/api/#benchmark) 编写，从仓库根目录运行：
 
 ```bash
-npm run bench          # 或： npx vitest bench --run
+pnpm bench             # 或： pnpm exec vitest bench --run
 ```
 
 每条用例报告的是 **hz（每秒操作数，越高越好）** 以及延迟分位数（如 p50/p99）。基准套件通过配合
@@ -18,7 +18,7 @@ npm run bench          # 或： npx vitest bench --run
 ## 吞吐量（参考数据）
 
 在 Node.js v24（x64）下，配合 no-op 传输器测得。数值会随机器与运行波动，请将其
-视为**相对对比**而非硬性承诺。在你的机器上重新运行 `npm run bench` 可得到权威数据。
+视为**相对对比**而非硬性承诺。在你的机器上重新运行 `pnpm bench` 可得到权威数据。
 
 | 场景 | 吞吐量 |
 | --- | --- |
@@ -32,7 +32,7 @@ npm run bench          # 或： npx vitest bench --run
 
 `pino` 是**纯 Node.js** 场景下极快的标杆日志库。`lograil` 面向不同场景——Electron
 （主进程 + 渲染进程）与 Web——因此单纯的纯 Node 吞吐比拼只是故事的一半。下表是**能力**
-对比；要拿原始 ops/s 对比，请在本机运行 `npm run bench` 并与 `pino` 比较。
+对比；要拿原始 ops/s 对比，请在本机运行 `pnpm bench` 并与 `pino` 比较。
 
 | 维度 | `lograil` | `pino` |
 | --- | --- | --- |
@@ -58,8 +58,8 @@ npm run bench          # 或： npx vitest bench --run
 
 ## 这些结果的发布位置
 
-上面的数字已写入本页，并**随文档一同发布**——每次 `yarn docs:build`（以及每次发版部署的
-版本化文档）都包含它们。要更新，运行 `npm run bench`，把 `hz`/延迟输出贴回本表即可。它们
+上面的数字已写入本页，并**随文档一同发布**——每次 `pnpm docs:build`（以及每次发版部署的
+版本化文档）都包含它们。要更新，运行 `pnpm bench`，把 `hz`/延迟输出贴回本表即可。它们
 刻意做成**参考值**：请在本机重跑以获得权威数字。
 
 ## 我们做了哪些优化

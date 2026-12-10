@@ -9,8 +9,8 @@ const require = createRequire(import.meta.url);
 
 // This launches the REAL Electron binary, so it is opt-in: it only runs when
 // `RUN_ELECTRON_INTEGRATION=1` is set AND the package has been built (`dist/`
-// exists). The normal `yarn test` / CI matrix skip it; the optional CI job
-// (or a local run) enables it after `yarn build`.
+// exists). The normal `pnpm test` / CI matrix skip it; the optional CI job
+// (or a local run) enables it after `pnpm build`.
 const RUN = process.env.RUN_ELECTRON_INTEGRATION === '1';
 const distReady = existsSync(join(process.cwd(), 'dist', 'esm', 'index.js'));
 

@@ -7,23 +7,23 @@ Guidance for AI coding agents working on **lograil** — a high-performance, sec
 - **lograil** is a TypeScript logging library with a layered architecture: `Core (Logger) -> Pipeline (Filter/Processor/Formatter) -> Transports`, isolated from runtime differences by `Runtime Adapters`, extended by `Plugins`, enriched by `Context`.
 - Source layout (`src/`): `core/`, `pipeline/`, `transport/`, `runtime/`, `plugin/`, `context/`, plus `types.ts` and the `index.ts` public API.
 - It ships dual-module builds (ESM + CJS) and is consumed as a zero-config `logger` that auto-detects its runtime (Electron main/renderer, Node, Web).
-- Package manager is **yarn** (with Corepack). Node `>=18` (CI tests 20/22/24/26).
+- Package manager is **pnpm** (version pinned in `package.json`). Node `>=18` (CI tests 20/22/24/26).
 
 ## Setup commands
 
-- Install deps: `yarn install` (Corepack-enforced; `ELECTRON_SKIP_BINARY_DOWNLOAD=1` is set in CI so only Electron types are needed)
-- Run tests: `yarn test` (vitest, single run)
-- Typecheck: `yarn typecheck` (src) and `yarn typecheck:test` (tests)
-- Lint: `yarn lint`
-- Format: `yarn format` (Prettier), check with `yarn format:check`
-- Build: `yarn build` (emits `dist/esm` and `dist/cjs`)
-- Benchmarks: `yarn bench`
-- Docs dev: `yarn docs:dev` (VitePress, `docs/`)
+- Install deps: `pnpm install` (normal CI jobs set `ELECTRON_SKIP_BINARY_DOWNLOAD=1`; the optional Electron integration job downloads the binary)
+- Run tests: `pnpm test` (vitest, single run)
+- Typecheck: `pnpm typecheck` (src) and `pnpm typecheck:test` (tests)
+- Lint: `pnpm lint`
+- Format: `pnpm format` (Prettier), check with `pnpm format:check`
+- Build: `pnpm build` (emits `dist/esm` and `dist/cjs`)
+- Benchmarks: `pnpm bench`
+- Docs dev: `pnpm docs:dev` (VitePress, `docs/`)
 
 ## Code style
 
 - **TypeScript** with `strict: true`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitOverride` all enabled — code must be type-clean.
-- **Prettier** is the formatter (enforced via ESLint's `prettier/prettier` rule). Config: `singleQuote: true`, `semi: true`, `trailingComma: 'all'`, `printWidth: 100`, `tabWidth: 2`. Run `yarn lint` to validate both lint and formatting.
+- **Prettier** is the formatter (enforced via ESLint's `prettier/prettier` rule). Config: `singleQuote: true`, `semi: true`, `trailingComma: 'all'`, `printWidth: 100`, `tabWidth: 2`. Run `pnpm lint` to validate both lint and formatting.
 - Prefer **type-only imports** (`import type`) — enforced by `@typescript-eslint/consistent-type-imports`.
 - Prefix intentionally unused variables/args with `_` (e.g. `(_ctx, msg) => …`).
 - Avoid `any` where possible; it is a warning, not an error.
@@ -32,8 +32,8 @@ Guidance for AI coding agents working on **lograil** — a high-performance, sec
 ## Type checking
 
 - Two separate typechecks must both pass:
-  - `yarn typecheck` — validates `src/` against `tsconfig.json` (strict, noEmit)
-  - `yarn typecheck:test` — validates `test/` against `tsconfig.test.json` (strict, noEmit)
+  - `pnpm typecheck` — validates `src/` against `tsconfig.json` (strict, noEmit)
+  - `pnpm typecheck:test` — validates `test/` against `tsconfig.test.json` (strict, noEmit)
 - **`tsconfig.test.json`** extends `tsconfig.esm.json` with `rootDir: "."` and `include: ["src", "test"]` (excludes `test/fixtures`). It adds a `paths` override for `@opentelemetry/api` that **must point to the `.d.ts` file**, not `.js`. If you see TS7016 "Cannot find module '@opentelemetry/api'" after changing test config, check the paths value.
 - **Module resolution**: `moduleResolution: "Bundler"` — package `types` fields resolve automatically; explicit `paths` overrides are only needed for peer dependencies with unusual layouts.
 - **Common test‑type pitfalls** (from real CI fixes):
@@ -45,10 +45,10 @@ Guidance for AI coding agents working on **lograil** — a high-performance, sec
 
 ## Testing instructions
 
-- Tests live in `test/` as `*.test.ts` and run with **Vitest** (`yarn test`).
+- Tests live in `test/` as `*.test.ts` and run with **Vitest** (`pnpm test`).
 - Add or update tests for any behavior you change, including edge cases for filters, processors, formatters, transports, runtime adapters, and plugins.
-- Run the full suite (`yarn test`) and `yarn lint` before considering a task done; CI runs lint → test → build on ubuntu/windows/macos across Node 20–26.
-- For focused runs: `yarn vitest run <path>` or `yarn vitest run -t "<test name>"`.
+- Run the full suite (`pnpm test`) and `pnpm lint` before considering a task done; CI runs lint → test → build on ubuntu/windows/macos across Node 20–26.
+- For focused runs: `pnpm vitest run <path>` or `pnpm vitest run -t "<test name>"`.
 
 ## Architecture & contribution notes
 
@@ -68,7 +68,7 @@ Write docs for a normal reader, not for insiders.
 
 ## Releasing
 
-- Add a Changeset with `yarn changeset` for each change that should be released.
+- Add a Changeset with `pnpm changeset` for each change that should be released.
 - On pushes to `main`, `.github/workflows/release.yml` verifies the project, opens or updates a **Version Packages** pull request when Changesets are pending, and publishes after that PR is merged.
 - npm publishing uses OIDC trusted publishing. Configure the npm trusted publisher for `axetroy/lograil`, workflow `.github/workflows/release.yml`, environment `npm`; do not use an `NPM_TOKEN` secret.
 - GitHub Actions must be allowed to create pull requests. Latest docs also redeploy on pushes to `main` via `.github/workflows/docs.yml`.

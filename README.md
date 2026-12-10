@@ -13,8 +13,8 @@ The same `import { logger } from 'lograil'` works untouched in every runtime. On
 ## Install
 
 ```bash
-npm install lograil
-# yarn / pnpm / bun add lograil
+pnpm add lograil
+# npm install lograil / yarn add lograil / bun add lograil
 ```
 
 ## Quick start

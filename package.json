@@ -1,7 +1,7 @@
 {
   "name": "lograil",
   "version": "0.1.9",
-  "packageManager": "yarn@1.22.22",
+  "packageManager": "pnpm@12.28.0",
   "description": "High-performance, secure universal logging library for Web, Node.js and Electron — first-class runtime support, extensible to other platforms via plugins.",
   "author": "Axetroy <axetroy.dev@gmail.com>",
   "repository": {
@@ -80,7 +80,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "bench": "vitest bench",
-    "release": "yarn changeset publish",
+    "release": "pnpm changeset publish",
     "test:watch": "vitest",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
@@ -91,7 +91,7 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "prepack": "yarn build"
+    "prepack": "pnpm build"
   },
   "keywords": [
     "logger",

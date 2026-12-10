@@ -1,6 +1,6 @@
 # 发布流程
 
-每个准备发布的更改都应包含一个 Changeset。在分支中运行 `yarn changeset`，并将生成的文件与更改一起提交。
+每个准备发布的更改都应包含一个 Changeset。在分支中运行 `pnpm changeset`，并将生成的文件与更改一起提交。
 
 Changeset 合并到 `main` 后，GitHub Actions 会创建或更新 **Version Packages** 拉取请求。合并该拉取请求后，工作流会发布 npm 包并部署最新文档。
 

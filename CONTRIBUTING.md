@@ -5,30 +5,30 @@ gates, and the conventions the project follows.
 
 ## Getting started
 
-The project uses **yarn** (Corepack-enforced) on Node `>=18`.
+The project uses **pnpm**, pinned in `package.json`, on Node `>=18`.
 
 ```bash
 corepack enable
-yarn install
+pnpm install
 ```
 
 Useful scripts:
 
 | Command | What it does |
 | --- | --- |
-| `yarn test` | Run the Vitest suite once |
-| `yarn test:coverage` | Run tests with coverage |
-| `yarn bench` | Run the benchmark suite (`vitest bench`) |
-| `yarn typecheck` / `yarn typecheck:test` | Type-check `src` and `test` |
-| `yarn lint` | ESLint + Prettier-as-lint-rule |
-| `yarn format` | Apply Prettier formatting |
-| `yarn format:check` | Verify formatting without writing |
-| `yarn build` | Emit ESM + CJS builds into `dist/` |
-| `yarn docs:dev` | VitePress dev server |
-| `yarn changeset` | Record a release note and version bump |
+| `pnpm test` | Run the Vitest suite once |
+| `pnpm test:coverage` | Run tests with coverage |
+| `pnpm bench` | Run the benchmark suite (`vitest bench`) |
+| `pnpm typecheck` / `pnpm typecheck:test` | Type-check `src` and `test` |
+| `pnpm lint` | ESLint + Prettier-as-lint-rule |
+| `pnpm format` | Apply Prettier formatting |
+| `pnpm format:check` | Verify formatting without writing |
+| `pnpm build` | Emit ESM + CJS builds into `dist/` |
+| `pnpm docs:dev` | VitePress dev server |
+| `pnpm changeset` | Record a release note and version bump |
 
-Before opening a PR, make sure `yarn lint`, `yarn typecheck`, `yarn typecheck:test`
-and `yarn test` all pass locally.
+Before opening a PR, make sure `pnpm lint`, `pnpm typecheck`, `pnpm typecheck:test`
+and `pnpm test` all pass locally.
 
 ## Architecture at a glance
 
@@ -50,7 +50,7 @@ belong in `runtime/`. Add new public API in `src/index.ts` intentionally.
 
 - **TypeScript** with `strict` on. No `any` where avoidable; use `import type`.
 - **Prettier** is enforced via ESLint (`singleQuote`, `semi`, `printWidth: 100`).
-  Run `yarn lint` to validate both.
+  Run `pnpm lint` to validate both.
 - Prefix intentionally unused variables/args with `_`.
 - Add or update **tests** for any behavior you change, including edge cases for
   filters, processors, formatters, transports, runtime adapters and plugins.
@@ -72,7 +72,7 @@ Add a Changeset for each change that should be included in a release.
 
 Releases use Changesets and npm trusted publishing:
 
-1. Run `yarn changeset` in your branch and commit the generated Changeset.
+1. Run `pnpm changeset` in your branch and commit the generated Changeset.
 2. After the change reaches `main`, GitHub Actions opens or updates a
    **Version Packages** pull request.
 3. Merging that pull request publishes to npm and deploys the latest docs.
