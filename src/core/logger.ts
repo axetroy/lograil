@@ -14,7 +14,7 @@ import { PluginManager } from '../plugin/index.js';
 import { AsyncIntercept } from '../plugin/manager.js';
 import type { ContextStore } from '../context/index.js';
 import { createContextStore, asyncContext, isEmptyRecord, EMPTY_RECORD } from '../context/index.js';
-import { freezeEntry } from './entry.js';
+import { freezeEntry, EMPTY_ARGS } from './entry.js';
 import { formatMessage, hasPrintfSpecifier } from './printf.js';
 import { TransportWriteQueue } from './transport-write-queue.js';
 
@@ -777,7 +777,12 @@ export class Logger implements LoggerMethods {
     }
 
     if (!error) {
-      error = rest.find((a) => a instanceof Error);
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] instanceof Error) {
+          error = rest[i];
+          break;
+        }
+      }
     }
 
     const now = this.runtime.now();
@@ -797,14 +802,14 @@ export class Logger implements LoggerMethods {
       ambient === EMPTY_RECORD
         ? base
         : isEmptyRecord(base)
-          ? { ...ambient }
-          : { ...base, ...ambient };
+          ? Object.freeze({ ...ambient })
+          : Object.freeze({ ...base, ...ambient });
 
     return {
       level: levelValue,
       levelName,
       message: msg,
-      args: rest,
+      args: rest.length === 0 ? (EMPTY_ARGS as unknown[]) : rest,
       timestamp: ts,
       time: isoFromMs(ts),
       scope: this.scopeName,

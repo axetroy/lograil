@@ -69,57 +69,6 @@ function formatErrorChain(err: unknown, seen = new WeakSet<object>()): string {
   return out;
 }
 
-/**
- * Cheap check used to skip the slower `JSON.stringify` replacer for the common
- * case. Returns true when `value` serializes to exactly the same string as the
- * safe replacer would: plain JSON data with no `Error`/`Map`/`Set`/function/
- * bigint/symbol, and not circular (circular plain objects make `JSON.stringify`
- * throw, and the caller falls back to the safe replacer).
- */
-function isPlainJsonable(v: unknown, stack: object[]): boolean {
-  if (v === null) return true;
-  switch (typeof v) {
-    case 'string':
-    case 'number':
-    case 'boolean':
-    case 'undefined':
-      return true;
-    case 'object':
-      break;
-    default:
-      return false; // bigint / symbol / function
-  }
-  // Only ancestors can form a cycle; shared sibling references are JSON-safe.
-  if (stack.includes(v)) return true;
-  stack.push(v);
-  let ok = true;
-  if (Array.isArray(v)) {
-    for (let i = 0; i < v.length; i++) {
-      if (!isPlainJsonable(v[i], stack)) {
-        ok = false;
-        break;
-      }
-    }
-  } else {
-    // Error/Map/Set/Date/RegExp/TypedArray/cross-realm objects all have a
-    // non-standard prototype — one prototype check replaces the instanceof
-    // chain and constructor.name checks.
-    const proto = Object.getPrototypeOf(v);
-    if (proto !== Object.prototype && proto !== null) {
-      ok = false;
-    } else {
-      for (const key in v) {
-        if (!isPlainJsonable((v as Record<string, unknown>)[key], stack)) {
-          ok = false;
-          break;
-        }
-      }
-    }
-  }
-  stack.pop();
-  return ok;
-}
-
 function safeStringify(value: unknown, seen?: WeakSet<object>, shallow?: boolean): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') {
@@ -174,6 +123,57 @@ function safeStringify(value: unknown, seen?: WeakSet<object>, shallow?: boolean
   } catch {
     return String(value);
   }
+}
+
+/**
+ * Cheap check used to skip the slower `JSON.stringify` replacer for the common
+ * case. Returns true when `value` serializes to exactly the same string as the
+ * safe replacer would: plain JSON data with no `Error`/`Map`/`Set`/function/
+ * bigint/symbol, and not circular (circular plain objects make `JSON.stringify`
+ * throw, and the caller falls back to the safe replacer).
+ */
+function isPlainJsonable(v: unknown, stack: object[]): boolean {
+  if (v === null) return true;
+  switch (typeof v) {
+    case 'string':
+    case 'number':
+    case 'boolean':
+    case 'undefined':
+      return true;
+    case 'object':
+      break;
+    default:
+      return false; // bigint / symbol / function
+  }
+  // Only ancestors can form a cycle; shared sibling references are JSON-safe.
+  if (stack.includes(v)) return true;
+  stack.push(v);
+  let ok = true;
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      if (!isPlainJsonable(v[i], stack)) {
+        ok = false;
+        break;
+      }
+    }
+  } else {
+    // Error/Map/Set/Date/RegExp/TypedArray/cross-realm objects all have a
+    // non-standard prototype — one prototype check replaces the instanceof
+    // chain and constructor.name checks.
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) {
+      ok = false;
+    } else {
+      for (const key in v) {
+        if (!isPlainJsonable((v as Record<string, unknown>)[key], stack)) {
+          ok = false;
+          break;
+        }
+      }
+    }
+  }
+  stack.pop();
+  return ok;
 }
 
 export function createLineFormatter(): Formatter<string> {

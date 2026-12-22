@@ -1,6 +1,10 @@
 import type { LogEntry } from '../types.js';
 import { EMPTY_RECORD } from '../context/context.js';
 
+/** Shared frozen empty args array — reused when a log call has no arguments,
+ *  so `freezeEntry` can skip allocating and freezing a fresh array. */
+export const EMPTY_ARGS: readonly unknown[] = Object.freeze([]);
+
 /**
  * An entry that has crossed the immutability boundary: the entry itself and its
  * `context`, `metadata` and `args` containers are frozen. Nested values are
