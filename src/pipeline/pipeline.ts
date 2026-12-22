@@ -23,6 +23,9 @@ export class Pipeline {
   private processors: Processor[];
   private formatter: Formatter;
   private cachedFilter: Filter | undefined = undefined;
+  /** Bumped whenever the processor list changes, so the logger can detect
+   *  processors added after construction (which may inject new secrets). */
+  private processorVersion = 0;
   /**
    * Error sink for a throwing {@link Filter} or {@link Processor}. The logger
    * wires this to its own global error handler; when unset, the throw is simply
@@ -42,8 +45,14 @@ export class Pipeline {
     this.cachedFilter = undefined;
   }
 
+  /** Monotonic version of the processor list (for downstream cache invalidation). */
+  get version(): number {
+    return this.processorVersion;
+  }
+
   addProcessor(processor: Processor): void {
     this.processors.push(processor);
+    this.processorVersion++;
   }
 
   removeFilter(filter: Filter): void {
@@ -54,7 +63,10 @@ export class Pipeline {
 
   removeProcessor(processor: Processor): void {
     const i = this.processors.indexOf(processor);
-    if (i >= 0) this.processors.splice(i, 1);
+    if (i >= 0) {
+      this.processors.splice(i, 1);
+      this.processorVersion++;
+    }
   }
 
   setFormatter(formatter: Formatter): void {

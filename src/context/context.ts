@@ -40,26 +40,36 @@ export function isEmptyRecord(o: Record<string, unknown>): boolean {
 
 export function createContextStore(initial?: Record<string, unknown>): ContextStore {
   let data: Record<string, unknown> = { ...(initial ?? {}) };
+  // Frozen snapshot returned by `get()`, invalidated on every mutation. This
+  // makes repeated reads O(1) with zero allocation while keeping previously
+  // returned snapshots stable (copy-on-write).
+  let snapshot: Record<string, unknown> | undefined = isEmptyRecord(data)
+    ? EMPTY_CONTEXT
+    : undefined;
 
   const store: ContextStore = {
     get() {
-      // Avoid cloning (and allocating) when the store is empty — the shared
-      // frozen object can never be mutated by callers.
-      for (const _k in data) return Object.assign({}, data);
-      return EMPTY_CONTEXT;
+      if (snapshot === undefined) {
+        snapshot = isEmptyRecord(data) ? EMPTY_CONTEXT : Object.freeze({ ...data });
+      }
+      return snapshot;
     },
     set(key, value) {
       data[key] = value;
+      snapshot = undefined;
     },
     merge(values) {
       data = { ...data, ...values };
+      snapshot = undefined;
       return store;
     },
     delete(key) {
       delete data[key];
+      snapshot = undefined;
     },
     clear() {
       data = {};
+      snapshot = undefined;
     },
     child() {
       return createContextStore(data);

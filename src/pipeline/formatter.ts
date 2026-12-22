@@ -76,47 +76,48 @@ function formatErrorChain(err: unknown, seen = new WeakSet<object>()): string {
  * bigint/symbol, and not circular (circular plain objects make `JSON.stringify`
  * throw, and the caller falls back to the safe replacer).
  */
-function isPlainJsonable(v: unknown, seen: WeakSet<object>): boolean {
+function isPlainJsonable(v: unknown, stack: object[]): boolean {
   if (v === null) return true;
   switch (typeof v) {
     case 'string':
     case 'number':
     case 'boolean':
-      return true;
-    case 'object': {
-      if (v instanceof Error || v instanceof Map || v instanceof Set) return false;
-      // Date/RegExp/ArrayBuffer/typed arrays and functions are not plain JSON
-      // — JSON.stringify would drop or mangle them, diverging from safeStringify.
-      if (v instanceof Date || v instanceof RegExp) return false;
-      const ctor = (v as unknown as { constructor?: { name?: string } }).constructor;
-      if (typeof ctor === 'function' && ctor.name) {
-        const ctorName = ctor.name;
-        if (
-          ctorName === 'ArrayBuffer' ||
-          ctorName === 'DataView' ||
-          ctorName.endsWith('TypedArray') ||
-          ctorName === 'Function'
-        )
-          return false;
-      }
-      if (seen.has(v)) return true; // circular plain object — caller falls back
-      seen.add(v);
-      if (Array.isArray(v)) {
-        for (const item of v) {
-          if (!isPlainJsonable(item, seen)) return false;
-        }
-      } else {
-        for (const key in v) {
-          if (!isPlainJsonable((v as Record<string, unknown>)[key], seen)) return false;
-        }
-      }
-      return true;
-    }
     case 'undefined':
-      return true; // JSON.stringify drops `undefined` keys, identical to the replacer
+      return true;
+    case 'object':
+      break;
     default:
       return false; // bigint / symbol / function
   }
+  // Only ancestors can form a cycle; shared sibling references are JSON-safe.
+  if (stack.includes(v)) return true;
+  stack.push(v);
+  let ok = true;
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      if (!isPlainJsonable(v[i], stack)) {
+        ok = false;
+        break;
+      }
+    }
+  } else {
+    // Error/Map/Set/Date/RegExp/TypedArray/cross-realm objects all have a
+    // non-standard prototype — one prototype check replaces the instanceof
+    // chain and constructor.name checks.
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) {
+      ok = false;
+    } else {
+      for (const key in v) {
+        if (!isPlainJsonable((v as Record<string, unknown>)[key], stack)) {
+          ok = false;
+          break;
+        }
+      }
+    }
+  }
+  stack.pop();
+  return ok;
 }
 
 function safeStringify(value: unknown, seen?: WeakSet<object>, shallow?: boolean): string {
@@ -137,11 +138,10 @@ function safeStringify(value: unknown, seen?: WeakSet<object>, shallow?: boolean
     return `Map(${value.size}) ${safeStringify([...value.entries()], seen)}`;
   if (value instanceof Set) return `Set(${value.size}) ${safeStringify([...value.values()], seen)}`;
 
-  // `isPlainJsonable` uses an internal WeakSet that must NOT be shared with the
-  // caller's tracker — otherwise objects already scanned by this function would
-  // be flagged as `[Circular]` by the outer replacer. Pass a fresh set each
-  // time; the caller's `seen` is only used by the replacer path.
-  const localSeen = new WeakSet<object>();
+  // `isPlainJsonable` uses an internal ancestor stack that must NOT be shared
+  // with the caller's WeakSet tracker — otherwise objects already scanned here
+  // would be flagged as `[Circular]` by the outer replacer.
+  const localSeen: object[] = [];
   if (isPlainJsonable(value, localSeen)) {
     try {
       return JSON.stringify(value);

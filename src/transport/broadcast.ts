@@ -68,6 +68,7 @@ export interface BroadcastChannelTransportOptions {
  */
 export class BroadcastChannelTransport implements Transport {
   readonly name: string;
+  readonly needsFormatted = false;
   readonly formatter: Formatter;
   /** Instance hook, set by the user after construction. */
   onError?: (err: unknown, entry: LogEntry) => void;

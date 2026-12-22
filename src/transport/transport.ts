@@ -14,6 +14,12 @@ export interface Transport {
   /** Optional per-transport formatter, overrides the pipeline default. */
   readonly formatter?: Formatter;
   /**
+   * Set to `false` when `write` does not consume its `formatted` argument (e.g.
+   * structured IPC / OTLP sinks), so the logger can skip formatting for this
+   * transport. Defaults to `true`.
+   */
+  readonly needsFormatted?: boolean;
+  /**
    * Optional minimum level for this transport, as a name (`'info'`) or number.
    * Entries below this level are skipped by this transport (the logger-level
    * filter still applies first). Lets you route, e.g., `error`+ to a remote

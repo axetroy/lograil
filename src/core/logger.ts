@@ -11,6 +11,7 @@ import { createRedactProcessor } from '../pipeline/processor.js';
 import type { Transport } from '../transport/transport.js';
 import type { Plugin, PluginContext } from '../plugin/index.js';
 import { PluginManager } from '../plugin/index.js';
+import { AsyncIntercept } from '../plugin/manager.js';
 import type { ContextStore } from '../context/index.js';
 import { createContextStore, asyncContext, isEmptyRecord, EMPTY_RECORD } from '../context/index.js';
 import { freezeEntry } from './entry.js';
@@ -39,15 +40,27 @@ const TIME_DATE = new Date();
  * (`YYYY-MM-DDTHH:mm:ss.sssZ`). A single `Date` is reused for the calendar
  * decomposition, avoiding a per-entry allocation; only the string is built.
  */
+// Prefix (`YYYY-MM-DDTHH:mm:ss.`) for the last second we formatted. Logs tend
+// to arrive in bursts, so the same second repeats for many consecutive calls;
+// caching the prefix skips 7 `pad()` calls and the Date decomposition then.
+let lastSecond = Number.NaN;
+let lastSecondPrefix = '';
+const MS_PAD: string[] = Array.from({ length: 1000 }, (_, i) => pad(i, 3));
 function isoFromMs(ms: number): string {
-  TIME_DATE.setTime(ms);
-  return `${pad(TIME_DATE.getUTCFullYear(), 4)}-${pad(TIME_DATE.getUTCMonth() + 1, 2)}-${pad(
-    TIME_DATE.getUTCDate(),
-    2,
-  )}T${pad(TIME_DATE.getUTCHours(), 2)}:${pad(TIME_DATE.getUTCMinutes(), 2)}:${pad(
-    TIME_DATE.getUTCSeconds(),
-    2,
-  )}.${pad(TIME_DATE.getUTCMilliseconds(), 3)}Z`;
+  const second = Math.floor(ms / 1000);
+  if (second !== lastSecond) {
+    lastSecond = second;
+    TIME_DATE.setTime(second * 1000);
+    lastSecondPrefix = `${pad(TIME_DATE.getUTCFullYear(), 4)}-${pad(
+      TIME_DATE.getUTCMonth() + 1,
+      2,
+    )}-${pad(TIME_DATE.getUTCDate(), 2)}T${pad(TIME_DATE.getUTCHours(), 2)}:${pad(
+      TIME_DATE.getUTCMinutes(),
+      2,
+    )}:${pad(TIME_DATE.getUTCSeconds(), 2)}.`;
+  }
+  const msPart = ms - second * 1000;
+  return `${lastSecondPrefix}${MS_PAD[msPart] ?? pad(msPart, 3)}Z`;
 }
 
 /** Where in the pipeline an internal error originated. */
@@ -286,6 +299,9 @@ export class Logger implements LoggerMethods {
   private flushTimeoutMs!: number;
   private maxQueueDepth = 10_000;
   private scopeFilter?: NamespaceFilter;
+  /** Pipeline processor-list version at construction, used to skip a redundant
+   *  second redaction when neither plugins nor late processors can add secrets. */
+  private pipelineVersionAtInit = 0;
   /** True for loggers created via `scope`/`child` (share the parent's plumbing). */
   private isChild = false;
   /** Cached peer process level. When set, takes precedence over local `level` in `getLevel()`. */
@@ -341,6 +357,7 @@ export class Logger implements LoggerMethods {
     this.writeTimeoutMs = options.writeTimeoutMs ?? 5000;
     this.flushTimeoutMs = options.flushTimeoutMs ?? 2000;
     this.maxQueueDepth = options.maxQueueDepth ?? 10_000;
+    this.pipelineVersionAtInit = this.pipeline.version;
     // Wire the pipeline/plugin error sinks into the unified handler.
     this.pipeline.onError = (err, info) => this.reportError(info.phase, err, info.entry);
     this.plugins.onError = (name, err, entry) => this.reportError('plugin', err, entry, name);
@@ -361,6 +378,7 @@ export class Logger implements LoggerMethods {
     this.plugins = parent.plugins;
     this.transports = parent.transports;
     this.finalRedactProcessor = parent.finalRedactProcessor;
+    this.pipelineVersionAtInit = parent.pipelineVersionAtInit;
     this.scopeFilter = parent.scopeFilter;
     this.context = opts.context ?? createContextStore();
     this.scopeName = opts.scope;
@@ -673,7 +691,12 @@ export class Logger implements LoggerMethods {
    */
   private dispatch(entry: LogEntry): void {
     if (this.plugins.hasEntryInterceptors()) {
-      // Create the drain promise only when no batch is in flight. While the
+      const result = this.plugins.interceptSync(entry);
+      if (!(result instanceof AsyncIntercept)) {
+        if (result) this.writeToTransports(result);
+        return;
+      }
+      // Create the drain promise only when no async batch is in flight. While the
       // promise exists, new dispatches chain onto it and are settled by the
       // same `inflight === 0` trigger — so an in-flight `flush()` that has
       // captured the promise always waits for every interception that started
@@ -684,8 +707,7 @@ export class Logger implements LoggerMethods {
         });
       }
       this.dispatchInflight++;
-      this.plugins
-        .intercept(entry)
+      result.promise
         .then((intercepted) => {
           if (intercepted) this.writeToTransports(intercepted);
         })
@@ -796,7 +818,13 @@ export class Logger implements LoggerMethods {
   }
 
   private writeToTransports(entry: LogEntry): void {
-    if (this.finalRedactProcessor) {
+    // `finalRedactProcessor` runs as the last processor in the pipeline. Only
+    // repeat it here when a plugin or a processor added after construction may
+    // have injected new sensitive fields into the entry.
+    if (
+      this.finalRedactProcessor &&
+      (this.plugins.hasEntryInterceptors() || this.pipeline.version !== this.pipelineVersionAtInit)
+    ) {
       try {
         entry = this.finalRedactProcessor(entry);
       } catch (err) {
@@ -808,16 +836,38 @@ export class Logger implements LoggerMethods {
     // plugin reads an immutable entry and can safely share it by reference
     // (zero-copy within the process). Idempotent.
     const frozen = freezeEntry(entry);
+    // Cache the formatted line by formatter identity: multiple transports
+    // normally share the pipeline's formatter and would otherwise serialize the
+    // same entry once per transport.
+    let lastFormatter: Formatter | undefined;
+    let lastFormatted = '';
+    let lastFormatterError: unknown;
+    let hasFormatterError = false;
     for (const transport of this.transports) {
       const tl = transport.level;
       if (tl !== undefined && frozen.level < normalizeLevel(tl)) continue;
-      const formatter: Formatter = transport.formatter ?? this.pipeline.getFormatter();
-      let formatted: unknown;
-      try {
-        formatted = formatter(frozen);
-      } catch (err) {
-        this.reportError('formatter', err, frozen);
-        formatted = `[formatting failed] ${frozen.message}`;
+      let formatted: string;
+      if (transport.needsFormatted === false) {
+        formatted = lastFormatted;
+      } else {
+        const formatter: Formatter = transport.formatter ?? this.pipeline.getFormatter();
+        if (formatter === lastFormatter) {
+          formatted = lastFormatted;
+          if (hasFormatterError) this.reportError('formatter', lastFormatterError, frozen);
+        } else {
+          try {
+            lastFormatted = String(formatter(frozen));
+            lastFormatterError = undefined;
+            hasFormatterError = false;
+          } catch (err) {
+            lastFormatterError = err;
+            hasFormatterError = true;
+            this.reportError('formatter', err, frozen);
+            lastFormatted = `[formatting failed] ${frozen.message}`;
+          }
+          lastFormatter = formatter;
+          formatted = lastFormatted;
+        }
       }
       const onErr = transport.onError;
       try {
@@ -827,7 +877,7 @@ export class Logger implements LoggerMethods {
         // is not full do we call `write()`.
         // Per-transport limit takes precedence over the global one when both set.
         const limit = transport.queueLimit ?? this.maxQueueDepth;
-        this.getTransportQueue(transport).write(transport, frozen, String(formatted), limit, onErr);
+        this.getTransportQueue(transport).write(transport, frozen, formatted, limit, onErr);
       } catch (err) {
         this.reportTransportError(err, frozen, onErr);
       }

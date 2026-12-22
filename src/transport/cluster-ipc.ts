@@ -30,6 +30,7 @@ export interface ClusterIpcTransportOptions {
  */
 export class ClusterIpcTransport implements Transport {
   readonly name: string;
+  readonly needsFormatted = false;
   private readonly channel: string;
   private readonly pending = new Set<Promise<void>>();
   /** Optional hook, forwarded to the logger when the breaker opens. */

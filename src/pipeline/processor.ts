@@ -58,6 +58,202 @@ function compileMatcher(spec: string): Matcher {
 }
 
 /**
+ * Fast-path detector for bare-key redaction lists (the built-in defaults and
+ * common custom lists). Returns `true` when redaction could change something
+ * in `node`'s object graph, without allocating a clone. `seen` guards against
+ * cycles and repeated references.
+ *
+ * Any `Error` counts as a hit because redaction always clones Errors
+ * (registering the safe copy for {@link getRedactedError}).
+ */
+/** Cheap pre-filter before lowercasing a property name for the bare-key set. */
+function isBareKey(
+  key: string,
+  bare: ReadonlySet<string>,
+  minKeyLen: number,
+  firstChars: ReadonlySet<string>,
+): boolean {
+  return (
+    key.length >= minKeyLen &&
+    (firstChars.has(key[0]) || firstChars.has(key[0].toLowerCase())) &&
+    bare.has(key.toLowerCase())
+  );
+}
+
+function containsBareSecret(
+  node: unknown,
+  bare: ReadonlySet<string>,
+  minKeyLen: number,
+  firstChars: ReadonlySet<string>,
+  stack: object[],
+): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (node instanceof Error) return true;
+  // Only ancestors can form a cycle; shared sibling references are safe to walk.
+  if (stack.includes(node)) return false;
+  stack.push(node);
+  let hit = false;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      if (containsBareSecret(node[i], bare, minKeyLen, firstChars, stack)) {
+        hit = true;
+        break;
+      }
+    }
+  } else if (node instanceof Map) {
+    for (const [k, v] of node) {
+      if (typeof k === 'string' && isBareKey(k, bare, minKeyLen, firstChars)) {
+        hit = true;
+        break;
+      }
+      if (containsBareSecret(v, bare, minKeyLen, firstChars, stack)) {
+        hit = true;
+        break;
+      }
+    }
+  } else if (node instanceof Set) {
+    let i = 0;
+    for (const v of node) {
+      if (i >= minKeyLen && bare.has(String(i))) {
+        hit = true;
+        break;
+      }
+      if (containsBareSecret(v, bare, minKeyLen, firstChars, stack)) {
+        hit = true;
+        break;
+      }
+      i++;
+    }
+  } else {
+    const obj = node as Record<string, unknown>;
+    for (const k in obj) {
+      if (
+        isBareKey(k, bare, minKeyLen, firstChars) ||
+        containsBareSecret(obj[k], bare, minKeyLen, firstChars, stack)
+      ) {
+        hit = true;
+        break;
+      }
+    }
+  }
+  stack.pop();
+  return hit;
+}
+
+/**
+ * Structural redaction for bare-key lists only: mirrors {@link redactNode}
+ * without building a path array or invoking per-key matcher closures. Each key
+ * is tested with one `Set` lookup instead of walking every compiled matcher.
+ */
+function redactBareNode(
+  node: unknown,
+  bare: ReadonlySet<string>,
+  replacement: unknown,
+  seen: WeakMap<object, unknown>,
+): unknown {
+  if (node !== null && typeof node === 'object' && seen.has(node)) {
+    return seen.get(node);
+  }
+  if (node instanceof Error) {
+    const error = node as Error & { cause?: unknown };
+    const out = Object.create(Object.getPrototypeOf(error)) as Error & { cause?: unknown };
+    seen.set(error, out);
+    redactedErrors.set(error, out);
+    const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
+      const current = field === 'cause' ? error.cause : error[field];
+      const matched = bare.has(field);
+      const value = matched
+        ? replacement
+        : field === 'cause'
+          ? redactBareNode(current, bare, replacement, seen)
+          : current;
+      if (field === 'cause' && current === undefined) return;
+      Object.defineProperty(out, field, {
+        value,
+        enumerable: field === 'message' || field === 'cause',
+        configurable: true,
+        writable: true,
+      });
+    };
+    copyErrorField('name');
+    copyErrorField('message');
+    if (typeof error.stack === 'string') copyErrorField('stack');
+    if ('cause' in error) copyErrorField('cause');
+    for (const key of Object.keys(error)) {
+      if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') continue;
+      const value = bare.has(key.toLowerCase())
+        ? replacement
+        : redactBareNode(error[key as keyof typeof error], bare, replacement, seen);
+      Object.defineProperty(out, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return out;
+  }
+  if (Array.isArray(node)) {
+    let changed = false;
+    const out: unknown[] = new Array(node.length);
+    seen.set(node, out);
+    for (let i = 0; i < node.length; i++) {
+      const r = redactBareNode(node[i], bare, replacement, seen);
+      out[i] = r;
+      if (r !== node[i]) changed = true;
+    }
+    return changed ? out : node;
+  }
+  if (node instanceof Map) {
+    let changed = false;
+    const out = new Map<unknown, unknown>();
+    seen.set(node, out);
+    for (const [key, value] of node) {
+      const matched = typeof key === 'string' && bare.has(key.toLowerCase());
+      const r = matched ? replacement : redactBareNode(value, bare, replacement, seen);
+      out.set(key, r);
+      if (r !== value) changed = true;
+    }
+    return changed ? out : node;
+  }
+  if (node instanceof Set) {
+    let changed = false;
+    let i = 0;
+    const out = new Set<unknown>();
+    seen.set(node, out);
+    for (const value of node) {
+      const matched = bare.has(String(i));
+      const r = matched ? replacement : redactBareNode(value, bare, replacement, seen);
+      out.add(r);
+      if (r !== value) changed = true;
+      i++;
+    }
+    return changed ? out : node;
+  }
+  if (node !== null && typeof node === 'object') {
+    let changed = false;
+    const obj = node as Record<string, unknown>;
+    const out = Object.create(null) as Record<string, unknown>;
+    seen.set(node, out);
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      const r = bare.has(k.toLowerCase())
+        ? replacement
+        : redactBareNode(v, bare, replacement, seen);
+      if (r !== v) changed = true;
+      Object.defineProperty(out, k, {
+        value: r,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return changed ? out : node;
+  }
+  return node;
+}
+
+/**
  * Recursively walk a value, replacing any node whose path matches one of
  * `matchers` with `replacement`. Returns the original reference when nothing
  * matched (structural equality), so callers can short-circuit without cloning.
@@ -320,6 +516,83 @@ export function createRedactProcessor(
     ? [...DEFAULT_SENSITIVE_KEYS, ...DEFAULT_SENSITIVE_KEYS_SNAKE, ...DEFAULT_SENSITIVE_KEYS_KEBAB]
     : keys;
   if (effectiveKeys.length === 0) return identityProcessor;
+
+  // Split bare keys (case-insensitive, any depth) from dotted/wildcard specs.
+  // Almost every real list — including the built-in defaults — is all bare
+  // keys, which lets the hot path use Set lookups instead of running one
+  // closure per key per node.
+  let bareSet: Set<string> | undefined;
+  const pathSpecs: string[] = [];
+  for (const spec of effectiveKeys) {
+    if (!spec.includes('.') && !spec.includes('*')) {
+      (bareSet ??= new Set<string>()).add(spec.toLowerCase());
+    } else {
+      pathSpecs.push(spec);
+    }
+  }
+
+  if (pathSpecs.length === 0 && bareSet !== undefined) {
+    const bare = bareSet;
+    // Derive cheap key pre-filters from the actual key list (works for custom
+    // lists too): no bare secret key can be shorter than `minKeyLen` or start
+    // with a character outside `firstChars`.
+    let minKeyLen = Infinity;
+    const firstChars = new Set<string>();
+    for (const key of bare) {
+      if (key.length < minKeyLen) minKeyLen = key.length;
+      firstChars.add(key[0]);
+    }
+    return (entry) => {
+      // Reused ancestor stack across all roots: no WeakSet allocation per entry.
+      const stack: object[] = [];
+      let hit = entry.error instanceof Error;
+      if (!hit) {
+        hit =
+          containsBareSecret(entry.context, bare, minKeyLen, firstChars, stack) ||
+          containsBareSecret(entry.metadata, bare, minKeyLen, firstChars, stack);
+      }
+      if (!hit) {
+        for (let i = 0; i < entry.args.length; i++) {
+          if (containsBareSecret(entry.args[i], bare, minKeyLen, firstChars, stack)) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      // Nothing to redact: return the same entry without allocating.
+      if (!hit) return entry;
+
+      const context = redactBareNode(entry.context, bare, replacement, new WeakMap()) as Record<
+        string,
+        unknown
+      >;
+      const metadata = redactBareNode(entry.metadata, bare, replacement, new WeakMap()) as Record<
+        string,
+        unknown
+      >;
+      let argsChanged = false;
+      let args = entry.args;
+      for (let i = 0; i < entry.args.length; i++) {
+        const a = entry.args[i];
+        const r = redactBareNode(a, bare, replacement, new WeakMap());
+        if (r !== a) {
+          if (!argsChanged) {
+            args = entry.args.slice();
+            argsChanged = true;
+          }
+          args[i] = r;
+        }
+      }
+      if (entry.error instanceof Error) {
+        redactBareNode(entry.error, bare, replacement, new WeakMap());
+      }
+      if (context === entry.context && metadata === entry.metadata && !argsChanged) {
+        return entry;
+      }
+      return { ...entry, context, metadata, args: argsChanged ? args : entry.args };
+    };
+  }
+
   const matchers = effectiveKeys.map(compileMatcher);
   return (entry) => {
     const context = redactNode(entry.context, [], matchers, replacement, new WeakMap()) as Record<

@@ -43,7 +43,9 @@ export function freezeEntry<T extends LogEntry>(entry: T): T & FrozenLogEntry {
   (entry as { metadata: Record<string, unknown> }).metadata =
     meta === EMPTY_RECORD || Object.isFrozen(meta) ? meta : Object.freeze({ ...meta });
 
-  if (!Object.isFrozen(entry.args)) Object.freeze(entry.args);
+  // `Object.freeze` is a no-op when already frozen; checking first only adds
+  // an extra runtime call on the hot path.
+  Object.freeze(entry.args);
 
   return Object.freeze(entry) as T & FrozenLogEntry;
 }

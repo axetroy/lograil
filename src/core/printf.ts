@@ -25,7 +25,7 @@ const SPECIFIER = /%[%sdjifoO]/;
 
 /** True when `msg` contains at least one legal `printf` specifier. */
 export function hasPrintfSpecifier(msg: string): boolean {
-  return SPECIFIER.test(msg);
+  return msg.indexOf('%') !== -1 && SPECIFIER.test(msg);
 }
 
 function stringify(v: unknown): string {

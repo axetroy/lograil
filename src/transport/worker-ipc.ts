@@ -31,6 +31,7 @@ export interface WorkerIpcTransportOptions {
  */
 export class WorkerIpcTransport implements Transport {
   readonly name: string;
+  readonly needsFormatted = false;
   /** Optional hook, forwarded to the logger when the breaker opens. */
   onError?: (err: unknown, entry: LogEntry) => void;
   private consecutiveFailures = 0;

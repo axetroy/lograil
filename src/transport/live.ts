@@ -43,6 +43,7 @@ export interface LiveTransportOptions {
  */
 export class LiveTransport implements Transport {
   readonly name: string;
+  readonly needsFormatted = false;
   readonly formatter?: Formatter;
 
   private subscribers = new Set<LiveSubscriber>();

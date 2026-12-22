@@ -277,6 +277,8 @@ export class OtlpTransport implements Transport {
   readonly name: string;
   /** Optional per-transport formatter (interface parity; OTLP ignores it). */
   readonly formatter?: Formatter;
+  /** OTLP writes structured entries and never uses the formatted string. */
+  readonly needsFormatted = false;
   private readonly endpoint: string;
   private readonly headers: Record<string, string>;
   private readonly scopeName: string;

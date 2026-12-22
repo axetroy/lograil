@@ -26,11 +26,13 @@ guarantees. Rerun `pnpm bench` on your own hardware for authoritative figures.
 
 | Case | Throughput |
 | --- | --- |
-| `emit` — filtered-out debug (early return) | ~19.5M ops/s |
-| `emit` — `info` + pass-through (identity) formatter (no format cost) | ~3.0M ops/s |
-| `emit` — `info` + line formatter | ~1.46M ops/s |
-| line formatter (standalone call) | ~1.96M ops/s |
-| JSON formatter (standalone call) | ~1.23M ops/s |
+| `emit` — filtered-out debug (early return) | ~23.5M ops/s |
+| `emit` — `info` + pass-through (identity) formatter (no format cost) | ~2.4M ops/s |
+| `emit` — `info` + line formatter | ~1.6M ops/s |
+| line formatter (standalone call) | ~2.4M ops/s |
+| JSON formatter (standalone call) | ~1.5M ops/s |
+
+*Measured on Node.js v22 (macOS arm64) with the no-op (do-nothing) transport via `pnpm bench`. Numbers vary by machine and will drift run to run — treat them as **relative** comparisons, not guarantees. Rerun `pnpm bench` on your own hardware for authoritative figures.*
 
 ## Comparison with `pino`
 
@@ -49,6 +51,7 @@ for raw ops/sec rerun `pnpm bench` and compare against `pino` on your hardware.
 | OTel trace correlation | `createOtelTracePlugin` | external |
 | Formats | JSON (`flatten` option) + line | JSON, pretty, custom |
 | Raw Node throughput | very fast (see table above) | typically faster (C-level buffering) |
+| Hot-path allocations | near-zero on the common no-secret, no-plugin path | more per-entry objects |
 | Browser / bundle-safe | yes (Node built-ins stubbed via a `shims` layer + `browser` field; verified by bundler integration tests) | no |
 
 ### When to choose which
@@ -98,6 +101,34 @@ behavior — they are all correctness-preserving.
 6. **Reused `Date` for timestamps.** `buildEntry` formats the ISO-8601 timestamp
    from a single reused `Date` (via UTC getters), so a log line never allocates a
    fresh `Date` object. Only the resulting string is built.
+
+7. **No redundant second redaction pass.** The default `finalRedactProcessor`
+   already runs inside `pipeline.process`. `writeToTransports` now skips re-running
+   it unless a plugin interceptor is registered or a processor was added after
+   construction (tracked via `Pipeline.version`), so the common no-plugin path
+   redacts exactly once.
+
+8. **Synchronous plugin fast path.** `PluginManager.interceptSync()` runs
+   `onEntry` hooks synchronously when they don't return a Promise, avoiding the
+   per-entry Promise chain and its GC pressure. Asynchronous hooks still fall back
+   to the existing Promise-based `intercept()`.
+
+9. **Cheaper bare-key redaction detection.** `containsBareSecret` pre-filters keys
+   by length and first character before `toLowerCase()` + set lookup, reuses an
+   ancestor stack instead of allocating a `WeakSet` per entry, and iterates with
+   `for…in` instead of `Object.keys()`.
+
+10. **Faster `isPlainJsonable`.** A single `Object.getPrototypeOf` check replaces
+    the `instanceof`/`constructor.name` chain for detecting non-plain objects, and
+    cycle detection uses an ancestor stack instead of a `WeakSet`.
+
+11. **Formatted output cached across transports.** Multiple transports sharing the
+    same formatter serialize the entry once and reuse the string. Transports whose
+    `write` ignores `formatted` (IPC, OTLP, Live, Broadcast) can declare
+    `needsFormatted = false` to skip formatting entirely.
+
+12. **Frozen ContextStore snapshots.** `ContextStore.get()` returns a copy-on-write
+    frozen snapshot, so repeated reads on an unchanged context allocate nothing.
 
 ## Filtering early is the cheapest win
 

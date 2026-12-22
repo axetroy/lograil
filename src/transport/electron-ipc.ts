@@ -61,6 +61,7 @@ export interface ElectronIpcTransportOptions {
  */
 export class ElectronIpcTransport implements Transport {
   readonly name: string;
+  readonly needsFormatted = false;
   readonly channel: string;
   /** Optional hook, forwarded to the logger when the breaker opens. */
   onError?: (err: unknown, entry: LogEntry) => void;
