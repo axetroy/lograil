@@ -159,6 +159,7 @@ function redactBareNode(
     const out = Object.create(Object.getPrototypeOf(error)) as Error & { cause?: unknown };
     seen.set(error, out);
     redactedErrors.set(error, out);
+    let errorChanged = false;
     const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
       const current = field === 'cause' ? error.cause : error[field];
       const matched = bare.has(field);
@@ -168,6 +169,7 @@ function redactBareNode(
           ? redactBareNode(current, bare, replacement, seen)
           : current;
       if (field === 'cause' && current === undefined) return;
+      if (value !== current) errorChanged = true;
       Object.defineProperty(out, field, {
         value,
         enumerable: field === 'message' || field === 'cause',
@@ -181,9 +183,11 @@ function redactBareNode(
     if ('cause' in error) copyErrorField('cause');
     for (const key of Object.keys(error)) {
       if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') continue;
+      const current = error[key as keyof typeof error];
       const value = bare.has(key.toLowerCase())
         ? replacement
-        : redactBareNode(error[key as keyof typeof error], bare, replacement, seen);
+        : redactBareNode(current, bare, replacement, seen);
+      if (value !== current) errorChanged = true;
       Object.defineProperty(out, key, {
         value,
         enumerable: true,
@@ -191,6 +195,7 @@ function redactBareNode(
         writable: true,
       });
     }
+    if (!errorChanged) return error;
     return out;
   }
   if (Array.isArray(node)) {
@@ -278,6 +283,7 @@ function redactNode(
     const out = Object.create(Object.getPrototypeOf(error)) as Error & { cause?: unknown };
     seen.set(error, out);
     redactedErrors.set(error, out);
+    let errorChanged = false;
     const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
       const current = field === 'cause' ? error.cause : error[field];
       path.push(field);
@@ -289,6 +295,7 @@ function redactNode(
           : current;
       path.pop();
       if (field === 'cause' && current === undefined) return;
+      if (value !== current) errorChanged = true;
       Object.defineProperty(out, field, {
         value,
         enumerable: field === 'message' || field === 'cause',
@@ -303,11 +310,11 @@ function redactNode(
     for (const key of Object.keys(error)) {
       if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') continue;
       path.push(key);
+      const current = error[key as keyof typeof error];
       const matched = matchers.some((m) => m(path));
-      const value = matched
-        ? replacement
-        : redactNode(error[key as keyof typeof error], path, matchers, replacement, seen);
+      const value = matched ? replacement : redactNode(current, path, matchers, replacement, seen);
       path.pop();
+      if (value !== current) errorChanged = true;
       Object.defineProperty(out, key, {
         value,
         enumerable: true,
@@ -315,6 +322,7 @@ function redactNode(
         writable: true,
       });
     }
+    if (!errorChanged) return error;
     return out;
   }
   if (Array.isArray(node)) {
@@ -583,10 +591,20 @@ export function createRedactProcessor(
           args[i] = r;
         }
       }
+      let errorChanged = false;
       if (entry.error instanceof Error) {
-        redactBareNode(entry.error, bare, replacement, new WeakMap());
+        const redactedError = redactBareNode(entry.error, bare, replacement, new WeakMap());
+        if (redactedError !== entry.error) {
+          entry.error = redactedError;
+          errorChanged = true;
+        }
       }
-      if (context === entry.context && metadata === entry.metadata && !argsChanged) {
+      if (
+        context === entry.context &&
+        metadata === entry.metadata &&
+        !argsChanged &&
+        !errorChanged
+      ) {
         return entry;
       }
       return { ...entry, context, metadata, args: argsChanged ? args : entry.args };
@@ -609,11 +627,16 @@ export function createRedactProcessor(
       if (r !== a) argsChanged = true;
       return r;
     });
+    let errorChanged = false;
     if (entry.error instanceof Error) {
       const seen = new WeakMap<object, unknown>();
-      redactNode(entry.error, [], matchers, replacement, seen);
+      const redactedError = redactNode(entry.error, [], matchers, replacement, seen);
+      if (redactedError !== entry.error) {
+        entry.error = redactedError;
+        errorChanged = true;
+      }
     }
-    if (context === entry.context && metadata === entry.metadata && !argsChanged) {
+    if (context === entry.context && metadata === entry.metadata && !argsChanged && !errorChanged) {
       return entry;
     }
     return { ...entry, context, metadata, args: argsChanged ? args : entry.args };

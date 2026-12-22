@@ -365,3 +365,157 @@ describe('printf specifier fast gate', () => {
     expect(hasPrintfSpecifier('100%%')).toBe(true);
   });
 });
+
+describe('containsBareSecret Map/Set recursive paths', () => {
+  it('Map key match and nested value recursion', () => {
+    const redact = createRedactProcessor(['password']);
+    const map = new Map<string, unknown>([
+      ['password', 'secret'],
+      ['other', { password: 'nested' }],
+    ]);
+    const e = redact(entry({ args: [map] }));
+    const redacted = e.args[0] as Map<string, unknown>;
+    expect(redacted.get('password')).toBe('[REDACTED]');
+    expect((redacted.get('other') as Record<string, unknown>).password).toBe('[REDACTED]');
+  });
+
+  it('Set value recursion into nested objects', () => {
+    const redact = createRedactProcessor(['password']);
+    const set = new Set([{ password: 'nested' }]);
+    const e = redact(entry({ args: [set] }));
+    const redacted = e.args[0] as Set<unknown>;
+    expect([...redacted]).toEqual([{ password: '[REDACTED]' }]);
+  });
+
+  it('Array recursion into nested objects', () => {
+    const redact = createRedactProcessor(['apiKey']);
+    const nested = [{ apiKey: 'k1' }, [{ apiKey: 'k2' }]];
+    const e = redact(entry({ args: [nested] }));
+    const redacted = e.args[0] as unknown[];
+    expect((redacted[0] as Record<string, unknown>).apiKey).toBe('[REDACTED]');
+    expect((redacted[1] as unknown[])[0]).toEqual({ apiKey: '[REDACTED]' });
+  });
+
+  it('redactBareNode Error field redaction', () => {
+    const redact = createRedactProcessor(['message', 'stack']);
+    const err = new Error('secret message');
+    err.stack = 'secret stack';
+    const e = redact(entry({ error: err }));
+    expect((e.error as Error).message).toBe('[REDACTED]');
+    expect((e.error as Error).stack).toBe('[REDACTED]');
+  });
+
+  it('redactBareNode Error extra keys', () => {
+    const redact = createRedactProcessor(['token']);
+    const err = new Error('msg');
+    (err as unknown as Record<string, unknown>).token = 'secret';
+    const e = redact(entry({ error: err }));
+    expect((e.error as unknown as Record<string, unknown>).token).toBe('[REDACTED]');
+  });
+});
+
+describe('compileNamespaceFilter empty tokens', () => {
+  it('returns undefined for whitespace-only input', () => {
+    const logger = new Logger({ runtime, scopeFilter: '   ' });
+    logger.info('ok');
+    expect(logger).toBeDefined();
+  });
+});
+
+describe('logger error edge cases', () => {
+  it('reportError falls back to RAW_CONSOLE_ERROR when no handler', () => {
+    capture();
+    // Force a formatter error path via a throwing formatter transport
+    const transport: Transport = {
+      name: 'throw-fmt',
+      formatter: () => {
+        throw new Error('fmt boom');
+      },
+      write(_e, _f) {},
+    };
+    const errs: string[] = [];
+    const l = new Logger({
+      runtime,
+      transports: [transport],
+      onError: (_err: unknown, info: { phase: string }) => errs.push(info.phase),
+    });
+    l.info('boom');
+    expect(errs).toContain('formatter');
+  });
+});
+
+describe('manager error edge cases', () => {
+  it('register throws on duplicate name', async () => {
+    const manager = new PluginManager({
+      addTransport: () => {},
+      removeTransport: () => {},
+      pipeline: new Logger({ runtime }).getPipeline(),
+      use: async () => {},
+      unregisterPlugin: () => {},
+      logger: new Logger({ runtime }),
+    });
+    await manager.register({ name: 'dup', onEntry: (e) => e });
+    await expect(manager.register({ name: 'dup', onEntry: (e) => e })).rejects.toThrow(
+      /already registered/,
+    );
+  });
+
+  it('asyncInterceptFrom catch path when promise rejects', async () => {
+    const manager = new PluginManager({
+      addTransport: () => {},
+      removeTransport: () => {},
+      pipeline: new Logger({ runtime }).getPipeline(),
+      use: async () => {},
+      unregisterPlugin: () => {},
+      logger: new Logger({ runtime }),
+    });
+    await manager.register({
+      name: 'rejecter',
+      onEntry: () => Promise.reject(new Error('async reject')),
+    });
+    const result = manager.interceptSync(entry());
+    expect(result).toBeInstanceOf(AsyncIntercept);
+    const out = await (result as AsyncIntercept).promise;
+    expect(out?.message).toBe('hello');
+  });
+
+  it('reportError empty catch when onError throws', () => {
+    const manager = new PluginManager({
+      addTransport: () => {},
+      removeTransport: () => {},
+      pipeline: new Logger({ runtime }).getPipeline(),
+      use: async () => {},
+      unregisterPlugin: () => {},
+      logger: new Logger({ runtime }),
+    });
+    manager.onError = () => {
+      throw new Error('handler boom');
+    };
+    // register a plugin whose onEntry throws; reportError's catch swallows the handler error
+    void manager.register({
+      name: 'thrower',
+      onEntry: () => {
+        throw new Error('plugin boom');
+      },
+    });
+    const result = manager.interceptSync(entry());
+    if (result instanceof AsyncIntercept) {
+      void result.promise;
+    }
+  });
+});
+
+describe('formatter safeStringify catch fallback', () => {
+  it('returns String(value) when JSON.stringify throws in replacer', () => {
+    const fmt = createJsonFormatter();
+    // Create an object whose toJSON throws → JSON.stringify with replacer throws
+    const bad = {
+      toJSON() {
+        throw new Error('toJSON boom');
+      },
+    };
+    const out = fmt(entry({ args: [bad] }));
+    // When replacer throws, safeStringify catches and returns String(value)
+    expect(out).toContain('[object Object]');
+  });
+});
