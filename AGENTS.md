@@ -68,6 +68,7 @@ Write docs for a normal reader, not for insiders.
 
 ## Releasing
 
+- **Core code changes require a Changeset.** Any modification to `src/` (core, pipeline, transport, runtime, plugin, context, types) must include a Changeset created with `pnpm changeset`. This is mandatory — do not skip it for bug fixes, performance optimizations, or behavior changes in core modules.
 - Add a Changeset with `pnpm changeset` for each change that should be released.
 - On pushes to `main`, `.github/workflows/release.yml` verifies the project, opens or updates a **Version Packages** pull request when Changesets are pending, and publishes after that PR is merged.
 - npm publishing uses OIDC trusted publishing. Configure the npm trusted publisher for `axetroy/lograil`, workflow `.github/workflows/release.yml`, environment `npm`; do not use an `NPM_TOKEN` secret.
