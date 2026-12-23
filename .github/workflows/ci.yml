@@ -1,8 +1,9 @@
 name: CI
 
+# On pushes to main, release.yml runs the same verify pipeline before creating
+# the version PR or publishing. CI runs only for PRs and manual dispatches so
+# that each commit does not execute the whole matrix twice.
 on:
-  push:
-    branches: [main]
   pull_request:
     # Pure docs/markdown changes don't need the full verify matrix.
     paths-ignore:
