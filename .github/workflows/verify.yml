@@ -52,6 +52,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node-version: [20, 22, 24, 26]
+        # macOS arm64 hosted runners often queue for more than 15 minutes under
+        # capacity constraints, so cover only LTS (22) and latest (26) there.
+        # Linux and Windows still test all four Node versions.
+        exclude:
+          - os: macos-latest
+            node-version: 20
+          - os: macos-latest
+            node-version: 24
     env:
       # Skip the Electron binary download during install (we only need its types).
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
