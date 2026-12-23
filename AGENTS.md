@@ -7,7 +7,7 @@ Guidance for AI coding agents working on **lograil** — a high-performance, sec
 - **lograil** is a TypeScript logging library with a layered architecture: `Core (Logger) -> Pipeline (Filter/Processor/Formatter) -> Transports`, isolated from runtime differences by `Runtime Adapters`, extended by `Plugins`, enriched by `Context`.
 - Source layout (`src/`): `core/`, `pipeline/`, `transport/`, `runtime/`, `plugin/`, `context/`, plus `types.ts` and the `index.ts` public API.
 - It ships dual-module builds (ESM + CJS) and is consumed as a zero-config `logger` that auto-detects its runtime (Electron main/renderer, Node, Web).
-- Package manager is **pnpm** (version pinned in `package.json`). Node `>=18` (CI tests 20/22/24/26).
+- Package manager is **pnpm** (version pinned in `package.json`). Node `>=18` (CI tests Node 20 on Ubuntu, Windows and macOS).
 
 ## Setup commands
 

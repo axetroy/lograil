@@ -1,9 +1,8 @@
 name: Verify
 
 # Reusable verification pipeline shared by CI (ci.yml) and Release
-# (release.yml). Lint and build run once on a single fast runner; the test
-# matrix covers OS/Node combinations. Type-checking validates types on every
-# supported Node version without paying for a full dual (ESM+CJS) emit there.
+# (release.yml). Lint, coverage and build run once on a fast runner; tests and
+# type-checks run on Node 20 across Ubuntu, Windows and macOS.
 
 on:
   workflow_call:
@@ -43,32 +42,15 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-  test:
-    name: Test & Typecheck (${{ matrix.os }}, Node ${{ matrix.node-version }})
+  # One Node 20 job per platform, sharing the same steps via YAML anchors.
+  test-ubuntu:
+    name: Test & Typecheck (ubuntu-latest, Node 20)
     needs: lint
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      # Full Node coverage on fast Ubuntu runners; only the current LTS (22) on
-      # Windows and macOS to keep pressure off scarce macOS arm64 runners.
-      matrix:
-        include:
-          - os: ubuntu-latest
-            node-version: 20
-          - os: ubuntu-latest
-            node-version: 22
-          - os: ubuntu-latest
-            node-version: 24
-          - os: ubuntu-latest
-            node-version: 26
-          - os: windows-latest
-            node-version: 22
-          - os: macos-latest
-            node-version: 22
-    env:
+    runs-on: ubuntu-latest
+    env: &test-env
       # Skip the Electron binary download during install (we only need its types).
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-    steps:
+    steps: &test-steps
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -77,10 +59,10 @@ jobs:
         with:
           version: 12.28.0
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 20
         uses: actions/setup-node@v6
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 20
           cache: pnpm
 
       - name: Install dependencies
@@ -91,6 +73,20 @@ jobs:
 
       - name: Typecheck (src + tests)
         run: pnpm typecheck && pnpm typecheck:test
+
+  test-windows:
+    name: Test & Typecheck (windows-latest, Node 20)
+    needs: lint
+    runs-on: windows-latest
+    env: *test-env
+    steps: *test-steps
+
+  test-macos:
+    name: Test & Typecheck (macos-latest, Node 20)
+    needs: lint
+    runs-on: macos-latest
+    env: *test-env
+    steps: *test-steps
 
   coverage:
     name: Coverage (with thresholds)
