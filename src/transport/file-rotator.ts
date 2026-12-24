@@ -220,10 +220,46 @@ export interface FileIo {
 
 // ---- shared helpers -------------------------------------------------------
 
+const EMPTY_NAME_SET: ReadonlySet<string> = new Set<string>();
+
+/** Sort rotation filenames oldest-first, comparing `.{seq}.` numerically so
+ * `.10.log` never sorts before `.2.log`. */
+function compareRotationName(a: string, b: string): number {
+  const ma = /^(.*\.)(\d+)(\.[^.]+)$/.exec(a);
+  const mb = /^(.*\.)(\d+)(\.[^.]+)$/.exec(b);
+  if (ma && mb && ma[1] === mb[1] && ma[3] === mb[3]) {
+    return Number(ma[2]) - Number(mb[2]);
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Delete the oldest names beyond `keep`, never touching `protectedNames`.
+ * `names` must already be sorted oldest-first. Errors are best-effort. */
+async function deleteExcess(
+  dir: string,
+  names: string[],
+  keep: number,
+  protectedNames: ReadonlySet<string>,
+  owned: Set<string>,
+  label: string,
+  onError?: FileErrorCallback,
+): Promise<void> {
+  const candidates = protectedNames.size ? names.filter((f) => !protectedNames.has(f)) : names;
+  const excess = candidates.length - keep;
+  for (let i = 0; i < excess; i++) {
+    const f = candidates[i];
+    await rm(join(dir, f), { force: true }).catch((err) => {
+      onError?.('debug', `${label}: failed to delete ${f}`, err);
+    });
+    owned.delete(f);
+  }
+}
+
 /** Best-effort cap: delete the oldest bucket/generation files beyond `maxFiles`.
  * Only touches files the transport has explicitly created (tracked in `owned`).
  * When `exclude` is provided, files matching its basename are also kept (used
- * to protect the just-rotated-away file so it survives until the next bucket). */
+ * to protect the just-rotated-away file so it survives until the next bucket).
+ * `activePath` protects the active file for custom `fileName` strategies. */
 export async function trimRing(
   dir: string,
   appName: string,
@@ -232,28 +268,16 @@ export async function trimRing(
   owned: Set<string>,
   exclude?: string,
   onError?: FileErrorCallback,
+  activePath?: string,
 ): Promise<void> {
   // maxFiles<1 → no cap configured; 1 means "keep active only, no backups".
   if (maxFiles < 1) return;
-  const keep = maxFiles - 1;
-  const excludeName = exclude ? basename(exclude) : undefined;
+  const protectedNames = new Set<string>([`${appName}.${ext}`]);
+  if (exclude) protectedNames.add(basename(exclude));
+  if (activePath) protectedNames.add(basename(activePath));
   try {
-    const backups = (await readdir(dir))
-      .filter(
-        (f) =>
-          owned.has(f) &&
-          f !== `${appName}.${ext}` &&
-          (excludeName === undefined || f !== excludeName),
-      )
-      .sort();
-    const excess = backups.length - keep;
-    for (let i = 0; i < excess; i++) {
-      const toDelete = backups[i];
-      await rm(join(dir, toDelete), { force: true }).catch((err) => {
-        onError?.('debug', `trimRing: failed to delete ${toDelete}`, err);
-      });
-      owned.delete(toDelete);
-    }
+    const backups = (await readdir(dir)).filter((f) => owned.has(f)).sort(compareRotationName);
+    await deleteExcess(dir, backups, maxFiles - 1, protectedNames, owned, 'trimRing', onError);
   } catch (err) {
     onError?.('warn', `trimRing: readdir or filter failed in ${dir}`, err);
   }
@@ -298,25 +322,27 @@ export async function trimTimeRing(
     const excess = stamps.length - maxFiles;
     if (excess <= 0) return;
     for (let i = 0; i < excess; i++) {
-      const files = groups.get(stamps[i])!;
-      for (const f of files) {
-        await rm(join(dir, f), { force: true }).catch((err) => {
-          onError?.('debug', `trimTimeRing: failed to delete ${f}`, err);
-        });
-        owned.delete(f);
-      }
+      await deleteExcess(
+        dir,
+        groups.get(stamps[i])!,
+        0,
+        EMPTY_NAME_SET,
+        owned,
+        'trimTimeRing',
+        onError,
+      );
     }
   } catch (err) {
-    onError?.('warn', `trimTimeRing: readdir or grouping failed in ${dir}`, err);
+    onError?.('warn', `trimTimeRing: grouping failed in ${dir}`, err);
   }
 }
 
 /** Best-effort cap on the number of seq files **within one time bucket**.
  * Deletes the oldest seq files of `stamp` when the bucket holds more than
  * `maxPerBucket` files, so a bucket forms an inner ring. The active file
- * (highest seq) is never deleted. Iterates the `owned` set (not the
- * directory) so the just-rotated-to active file — which may not exist on
- * disk yet — is still counted. Best-effort: any fs error is swallowed. */
+ * (highest seq, compared numerically) is never deleted. Iterates the `owned`
+ * set (not the directory) so the just-rotated-to active file — which may not
+ * exist on disk yet — is still counted. Best-effort: any fs error is swallowed. */
 export async function trimBucketSeq(
   dir: string,
   appName: string,
@@ -330,14 +356,13 @@ export async function trimBucketSeq(
   const prefix = `${appName}.${stamp}.`;
   const suffix = `.${ext}`;
   try {
-    const files = [...owned].filter((f) => f.startsWith(prefix) && f.endsWith(suffix)).sort();
-    const excess = files.length - maxPerBucket;
-    for (let i = 0; i < excess; i++) {
-      await rm(join(dir, files[i]), { force: true }).catch((err) => {
-        onError?.('debug', `trimBucketSeq: failed to delete ${files[i]}`, err);
-      });
-      owned.delete(files[i]);
-    }
+    const files = [...owned]
+      .filter((f) => f.startsWith(prefix) && f.endsWith(suffix))
+      .sort(compareRotationName);
+    const active = files.length > 0 ? new Set([files[files.length - 1]]) : EMPTY_NAME_SET;
+    // `active` is protected, so keep `maxPerBucket - 1` backups for a total of
+    // `maxPerBucket` files in the bucket.
+    await deleteExcess(dir, files, maxPerBucket - 1, active, owned, 'trimBucketSeq', onError);
   } catch (err) {
     onError?.('warn', `trimBucketSeq: filter or delete failed in ${dir}`, err);
   }
@@ -564,22 +589,26 @@ export class SizeRotator implements Rotator {
       }
       const gens = this.maxFiles - 1;
       for (let k = gens; k >= 2; k--) {
+        const from = this.genPath(k - 1, io);
+        const to = this.genPath(k, io);
         try {
-          const from = this.genPath(k - 1, io);
-          const to = this.genPath(k, io);
           await rename(from, to);
           io.owned.delete(basename(from));
           io.owned.add(basename(to));
-        } catch {
-          /* missing generation — skip */
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            io.onError?.('warn', `SizeRotator: failed to shift generation to ${to}`, err);
+          }
         }
       }
       try {
         await rename(this.active, this.genPath(1, io));
         io.owned.delete(basename(this.active));
         io.owned.add(basename(this.genPath(1, io)));
-      } catch {
-        /* nothing to rotate yet */
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          io.onError?.('warn', 'SizeRotator: failed to rotate active file', err);
+        }
       }
       // Generations are capped by the rename chain above; no extra trim needed.
       return true;
@@ -787,6 +816,7 @@ export class CustomRotator implements Rotator {
         io.owned,
         undefined,
         io.onError,
+        this.path,
       );
       return true;
     }

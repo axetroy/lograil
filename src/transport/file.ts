@@ -13,6 +13,7 @@ import type {
   FileMeta,
 } from './file-rotator.js';
 import { createRotator, enforceGlobalCaps } from './file-rotator.js';
+import { RAW_CONSOLE_ERROR } from '../core/raw-console.js';
 
 // Re-export all rotator types, classes, and helpers from file-rotator.js
 export {
@@ -211,10 +212,10 @@ export class FileTransport implements Transport {
   }
 
   private async closeHandle(): Promise<void> {
-    if (this.handle) {
-      await this.handle.close();
-      this.handle = null;
-    }
+    if (!this.handle) return;
+    const handle = this.handle;
+    this.handle = null;
+    await handle.close();
   }
 
   private async getActiveSize(): Promise<number> {
@@ -233,6 +234,9 @@ export class FileTransport implements Transport {
     const nowMs = now.getTime();
     const task = this.queue
       .then(async () => {
+        // Attribute any error in this queued task (rotation, caps, handle open
+        // or write) to the entry that actually triggered it.
+        this._lastWrittenEntry = entry;
         const rotated = await this.rotator.prepare(bytes, entry, now, this.io);
         // Run the global cap check only when a rotation just happened (a new
         // file landed) — that is when stale files can exceed the caps. Non-
@@ -269,7 +273,6 @@ export class FileTransport implements Transport {
           });
         }
         const handle = await this.ensureHandle();
-        this._lastWrittenEntry = entry;
         await handle.write(line);
       })
       .catch((err) => {
@@ -287,7 +290,7 @@ export class FileTransport implements Transport {
             this._lastWrittenEntry!,
           );
         } else {
-          console.error('[lograil] FileTransport write error:', err);
+          RAW_CONSOLE_ERROR('[lograil] FileTransport write error:', err);
         }
         throw err;
       });
@@ -305,10 +308,15 @@ export class FileTransport implements Transport {
   }
 
   async close(): Promise<void> {
+    let closeError: unknown;
     try {
       await this.queue;
     } finally {
-      await this.closeHandle();
+      try {
+        await this.closeHandle();
+      } catch (err) {
+        closeError = err;
+      }
       this.rotator.reset();
       this.closed = true;
     }
@@ -317,5 +325,6 @@ export class FileTransport implements Transport {
       this.writeFailure = undefined;
       throw err;
     }
+    if (closeError !== undefined) throw closeError;
   }
 }

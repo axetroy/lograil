@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { EMPTY_RECORD } from './context.js';
 
 export type AmbientContext = Record<string, unknown>;
 
@@ -11,10 +12,6 @@ export type AmbientContext = Record<string, unknown>;
  * module is swapped for `async-context.browser.js` (via `package.json` `browser`)
  * which is a no-op, so the API is safe to call everywhere.
  */
-// Shared frozen empty object returned when no async store is active, so the
-// common (no ambient context) path allocates nothing on every `get()`.
-const EMPTY_AMBIENT: AmbientContext = Object.freeze({});
-
 export const asyncContext = {
   run<T>(fn: () => T, context: AmbientContext): T {
     return storage.run(context, fn);
@@ -23,7 +20,9 @@ export const asyncContext = {
     return storage.run(context, fn);
   },
   get(): AmbientContext {
-    return storage.getStore() ?? EMPTY_AMBIENT;
+    // Reuse the shared EMPTY_RECORD sentinel so `Logger.buildEntry` can detect
+    // the no-ambient-context fast path by identity and allocate nothing.
+    return storage.getStore() ?? EMPTY_RECORD;
   },
   supported(): boolean {
     return true;

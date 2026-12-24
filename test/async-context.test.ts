@@ -4,6 +4,7 @@ import type { RuntimeAdapter } from '../src/runtime/index.js';
 import type { Transport } from '../src/transport/transport.js';
 import { Logger } from '../src/core/logger.js';
 import { runWithContext, asyncContext } from '../src/context/async-context.js';
+import { EMPTY_RECORD } from '../src/context/context.js';
 
 function captureLogger() {
   const entries: LogEntry[] = [];
@@ -22,6 +23,10 @@ function captureLogger() {
 describe('Ambient async context', () => {
   it('is supported in this runtime', () => {
     expect(asyncContext.supported()).toBe(true);
+  });
+
+  it('shares the EMPTY_RECORD sentinel when no ambient context is active', () => {
+    expect(asyncContext.get()).toBe(EMPTY_RECORD);
   });
 
   it('attaches context set via runWithContext to entries', () => {

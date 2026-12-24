@@ -106,7 +106,10 @@ function safeStringify(value: unknown, seen?: WeakSet<object>, shallow?: boolean
       (_k, val) => {
         if (typeof val === 'object' && val !== null) {
           if (tracker.has(val)) return '[Circular]';
-          tracker.add(val);
+          // Empty objects can never be circular, so don't waste a tracker slot
+          // on them — otherwise the shared EMPTY_RECORD sentinel (used for both
+          // `context` and `metadata`) would be flagged as `[Circular]`.
+          if (Object.keys(val).length > 0) tracker.add(val);
         }
         if (typeof val === 'bigint') return `${val}n`;
         if (typeof val === 'symbol') return val.toString();

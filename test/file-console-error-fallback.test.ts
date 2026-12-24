@@ -32,23 +32,26 @@ function entry(message: string): LogEntry {
 }
 
 describe('FileTransport - console.error fallback', () => {
-  it('logs write errors to console.error when onError is unset', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('uses the captured raw console.error so redirectConsole cannot cause recursion', async () => {
+    const captured = vi.fn();
+    const replaced = vi.fn();
+    vi.stubGlobal('console', { ...console, error: captured });
+    // RAW_CONSOLE_ERROR is captured when core/raw-console.js loads; reset the
+    // module registry so the freshly imported FileTransport shares this capture.
+    vi.resetModules();
+    const { FileTransport } = await import('../src/transport/file.js');
+    console.error = replaced;
     const dir = mkdtempSync(join(tmpdir(), 'lograil-consolerr-'));
     try {
       const t = new FileTransport({ mode: 'single', appName: 'app', dir, ext: 'log' });
-      // onError intentionally left unset.
       t.write(entry('boom'), 'boom');
-      // `flush()` rejects when the write actually failed (the reported error is
-      // re-thrown after the console.error fallback). We must catch it here.
       await t.flush().catch(() => {});
-      expect(consoleError).toHaveBeenCalled();
-      expect(String(consoleError.mock.calls[0][0])).toContain(
-        '[lograil] FileTransport write error:',
-      );
+      expect(captured).toHaveBeenCalled();
+      expect(String(captured.mock.calls[0][0])).toContain('[lograil] FileTransport write error:');
+      expect(replaced).not.toHaveBeenCalled();
       await t.close().catch(() => {});
     } finally {
-      consoleError.mockRestore();
+      vi.unstubAllGlobals();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -57,9 +60,8 @@ describe('FileTransport - console.error fallback', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lograil-flushreject-'));
     try {
       const t = new FileTransport({ mode: 'single', appName: 'app', dir, ext: 'log' });
-      // No onError — the write error goes to console.error AND the promise
-      // rejects, so flush() must surface the failure.
-      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      // No onError — the diagnostic goes to the captured raw console.error and
+      // the promise rejects, so flush() must surface the failure.
       t.write(entry('boom'), 'boom');
       let flushed = false;
       let rejected: unknown;
@@ -71,7 +73,6 @@ describe('FileTransport - console.error fallback', () => {
           rejected = err;
         },
       );
-      consoleError.mockRestore();
       expect(flushed).toBe(false);
       expect(rejected).toBeInstanceOf(Error);
       expect(String(rejected)).toContain('ENOSPC');
