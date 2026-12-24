@@ -81,10 +81,11 @@ jobs:
     env: *test-env
     steps: *test-steps
 
+  # Intel runner avoids the arm64 hosted-runner queue timeouts seen recently.
   test-macos:
-    name: Test & Typecheck (macos-latest, Node 20)
+    name: Test & Typecheck (macos-15-intel, Node 20)
     needs: lint
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env: *test-env
     steps: *test-steps
 
