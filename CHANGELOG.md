@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.11
+
+### Patch Changes
+
+- 9dc9495: Simplify CI verification to reduce runner pressure and queue timeouts: test only on Node 20 across Ubuntu, Windows and macOS, and let `release.yml` run the verify pipeline once on pushes to `main` instead of running it twice.
+
 ## 0.1.10
 
 ### Patch Changes
