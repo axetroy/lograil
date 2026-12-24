@@ -1,15 +1,9 @@
-import type { LogEntry } from '../types.js';
-import type { Transport } from './transport.js';
-import type { LogLevelCommand } from '../types.js';
+import type { LogEntry, LogLevelCommand } from '../types.js';
 import { isLogLevelCommand, normalizeLevel } from '../types.js';
+import type { Transport } from './transport.js';
 import type { IpcRenderer } from 'electron';
 import { getElectron } from '../runtime/electron-binding.js';
-
-// Captured at module load so error reporting never recurses into itself.
-const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
-  typeof console !== 'undefined' && typeof console.error === 'function'
-    ? console.error.bind(console)
-    : () => {};
+import { ChannelRegistry, CircuitBreaker, RAW_CONSOLE_ERROR } from './infrastructure.js';
 
 /** Minimal view of "IpcRenderer" the transport actually needs. */
 type IpcSender = Pick<IpcRenderer, 'send'>;
@@ -46,6 +40,11 @@ export interface ElectronIpcTransportOptions {
   ipcRenderer?: IpcSender;
 }
 
+interface PendingDelivery {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
 /**
  * Renderer-side transport. Forwards each log entry to the Electron main
  * process over IPC, where it is persisted by the main logger (the renderer
@@ -65,25 +64,40 @@ export class ElectronIpcTransport implements Transport {
   readonly channel: string;
   /** Optional hook, forwarded to the logger when the breaker opens. */
   onError?: (err: unknown, entry: LogEntry) => void;
-  private consecutiveFailures = 0;
-  private breakerOpenUntil = 0;
   private static readonly BREAK_AFTER = 5;
   private static readonly OPEN_MS = 5_000;
   private static readonly DRAIN_MS = 5_000;
+  /** Hard cap on unacknowledged deliveries even if a peer never acks. */
+  private static readonly MAX_PENDING = 1_000;
+  private readonly breaker: CircuitBreaker;
 
   private injectedIpc?: IpcSender;
   private resolvedIpc?: IpcSender;
   private ackIpc?: IpcListener;
   private ackHandler?: (event: unknown, payload: unknown) => void;
   private ackListenerAttached = false;
-  private readonly pending = new Map<string, Promise<void>>();
-  private readonly pendingResolve = new Map<string, () => void>();
+  private readonly pending = new Map<string, PendingDelivery>();
+  private readonly pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private static nextDeliveryId = 0;
 
   constructor(options: ElectronIpcTransportOptions = {}) {
     this.channel = options.channel ?? LOGRAIL_CHANNEL;
     this.name = options.name ?? `ipc:${this.channel}`;
     this.injectedIpc = options.ipcRenderer;
+    this.breaker = new CircuitBreaker({
+      label: `ipc transport (${this.name})`,
+      breakAfter: ElectronIpcTransport.BREAK_AFTER,
+      openMs: ElectronIpcTransport.OPEN_MS,
+      onTrip: (_err, entry) =>
+        this.onError?.(
+          new Error(
+            `electron-ipc: main process unreachable ${ElectronIpcTransport.BREAK_AFTER} times in a row; breaker open for ${ElectronIpcTransport.OPEN_MS}ms`,
+          ),
+          entry,
+        ),
+      onPreTrip: (err) =>
+        RAW_CONSOLE_ERROR(`[lograil] ipc transport (${this.name}) send failed:`, err),
+    });
   }
 
   private getIpc(): IpcSender | undefined {
@@ -112,14 +126,24 @@ export class ElectronIpcTransport implements Transport {
         (payload as { __lograilAck?: unknown }).__lograilAck === true &&
         typeof (payload as { id?: unknown }).id === 'string'
       ) {
-        const id = (payload as { id: string }).id;
-        this.pendingResolve.get(id)?.();
-        this.pendingResolve.delete(id);
-        this.pending.delete(id);
+        this.settle((payload as { id: string }).id);
       }
     };
     ipc.on(this.channel, this.ackHandler);
     this.ackListenerAttached = true;
+  }
+
+  /** Resolve and clean up one pending delivery (on ack, timeout or eviction). */
+  private settle(id: string): void {
+    const timer = this.pendingTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingTimers.delete(id);
+    }
+    const delivery = this.pending.get(id);
+    if (!delivery) return;
+    this.pending.delete(id);
+    delivery.resolve();
   }
 
   write(entry: LogEntry, _formatted: string): void {
@@ -127,45 +151,27 @@ export class ElectronIpcTransport implements Transport {
     if (!ipc) return;
     this.ensureAckListener();
     // While the breaker is open we still attempt delivery on every write
-    // (so the channel can recover as soon as the peer comes back), but we
-    // suppress the per-entry error reporting that would otherwise spam the
-    // console. A single "breaker open" diagnostic is emitted when the
-    // breaker trips; individual failures inside the open window are silent.
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
+    // (so the channel can recover as soon as the peer comes back), but
+    // per-entry error reporting is suppressed by the breaker.
     const id = `electron:${++ElectronIpcTransport.nextDeliveryId}`;
     try {
-      let resolvePending: (() => void) | undefined;
-      const pending = new Promise<void>((resolve) => {
-        resolvePending = resolve;
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => {
+        resolve = r;
       });
-      this.pending.set(id, pending);
-      this.pendingResolve.set(id, () => resolvePending?.());
+      if (this.pending.size >= ElectronIpcTransport.MAX_PENDING) {
+        const oldest = this.pending.keys().next().value;
+        if (oldest !== undefined) this.settle(oldest);
+      }
+      const timer = setTimeout(() => this.settle(id), ElectronIpcTransport.DRAIN_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+      this.pending.set(id, { promise, resolve });
+      this.pendingTimers.set(id, timer);
       ipc.send(this.channel, { __lograilIpcEnvelope: true, id, entry });
-      void pending;
-      this.consecutiveFailures = 0;
-      this.breakerOpenUntil = 0;
+      this.breaker.reset();
     } catch (err) {
-      this.pending.delete(id);
-      this.pendingResolve.delete(id);
-      if (breakerOpen) {
-        // Still failing while the breaker is open — extend the window so a
-        // permanently-dead peer does not produce unbounded noise.
-        this.breakerOpenUntil = Date.now() + ElectronIpcTransport.OPEN_MS;
-        return;
-      }
-      this.consecutiveFailures += 1;
-      if (this.consecutiveFailures >= ElectronIpcTransport.BREAK_AFTER) {
-        this.breakerOpenUntil = Date.now() + ElectronIpcTransport.OPEN_MS;
-        this.consecutiveFailures = 0;
-        this.onError?.(
-          new Error(
-            `electron-ipc: main process unreachable ${ElectronIpcTransport.BREAK_AFTER} times in a row; breaker open for ${ElectronIpcTransport.OPEN_MS}ms`,
-          ),
-          entry,
-        );
-      } else {
-        RAW_CONSOLE_ERROR(`[lograil] ipc transport (${this.name}) send failed:`, err);
-      }
+      this.settle(id);
+      this.breaker.fail(err, entry);
     }
   }
 
@@ -176,21 +182,16 @@ export class ElectronIpcTransport implements Transport {
     const cmd: LogLevelCommand = { __lograilCmd: true, __lograilCmdType: 'setLevel', level };
     try {
       ipc.send(this.channel, cmd);
-      this.consecutiveFailures = 0;
-      this.breakerOpenUntil = 0;
+      this.breaker.reset();
     } catch {
-      this.consecutiveFailures += 1;
+      this.breaker.recordFailure();
       /* command loss is not fatal */
     }
   }
 
   async flush(): Promise<void> {
     if (this.pending.size === 0) return;
-    const pending = Array.from(this.pending.values());
-    await Promise.race([
-      Promise.all(pending),
-      new Promise<void>((resolve) => setTimeout(resolve, ElectronIpcTransport.DRAIN_MS)),
-    ]);
+    await Promise.all(Array.from(this.pending.values(), (d) => d.promise));
   }
 
   async close(): Promise<void> {
@@ -210,31 +211,14 @@ export interface IpcReceiverOptions {
    */
   allowedLevelCommandSenderIds?: number[];
 }
-/**
- * Subscriber entry tracked on globalThis so that multiple bundled copies of
- * this module (e.g. from node_modules hoisting or chunk splitting) share the
- * same registration set instead of each keeping their own independent one.
- */
-interface _ElectronSubscriber {
-  ingest: (entry: LogEntry) => void;
-  onLevelCommand?: (level: number) => void;
-}
-interface _ElectronChannelState {
-  subscribers: _ElectronSubscriber[];
-  handler: (event: unknown, payload: unknown) => void;
-}
-const _STATE_ELECTRON = Symbol('lograil:electron-ipc:state');
-function _getElectronState(): Map<string, _ElectronChannelState> {
-  if (typeof globalThis !== 'undefined' && _STATE_ELECTRON in globalThis)
-    return globalThis[_STATE_ELECTRON as unknown as keyof typeof globalThis] as Map<
-      string,
-      _ElectronChannelState
-    >;
-  const m = new Map<string, _ElectronChannelState>();
-  if (typeof globalThis !== 'undefined')
-    (globalThis as Record<symbol, Map<string, _ElectronChannelState>>)[_STATE_ELECTRON] = m;
-  return m;
-}
+
+const STATE_ELECTRON = Symbol('lograil:electron-ipc:state');
+const registry = new ChannelRegistry<string, LogEntry, (event: unknown, payload: unknown) => void>(
+  STATE_ELECTRON,
+  (channel, handler) => getElectron().ipcMain.on(channel, handler),
+  (channel, handler) => getElectron().ipcMain.removeListener(channel, handler),
+);
+
 /**
  * Main-side helper: listen on the IPC channel and feed received renderer
  * entries into the provided `ingest` callback (typically `logger.ingestEntry`).
@@ -252,66 +236,49 @@ export function registerIpcReceiver(
   const allowedSenderIds = options.allowedLevelCommandSenderIds?.length
     ? new Set(options.allowedLevelCommandSenderIds)
     : undefined;
-  // `electron` is only present in a main process; resolve it lazily.
-  const ipcMain = getElectron().ipcMain;
-  const stateMap = _getElectronState();
-  let channelState = stateMap.get(channel);
-  if (!channelState) {
-    // First subscriber for this channel — attach a single IPC handler that
-    // fans out to all registered subscribers.
-    const subscribers: _ElectronSubscriber[] = [];
-    const handler = (event: unknown, payload: unknown): void => {
-      if (
-        payload &&
-        typeof payload === 'object' &&
-        (payload as { __lograilIpcEnvelope?: unknown }).__lograilIpcEnvelope === true &&
-        typeof (payload as { id?: unknown }).id === 'string'
-      ) {
-        const envelope = payload as { id: string; entry: LogEntry };
-        const sender = event as {
-          reply?: (channel: string, payload: unknown) => void;
-          sender?: { send?: (channel: string, payload: unknown) => void };
-        };
-        const ack = { __lograilAck: true, id: envelope.id };
-        if (typeof sender.reply === 'function') sender.reply(channel, ack);
-        else if (typeof sender.sender?.send === 'function') sender.sender.send(channel, ack);
-        payload = envelope.entry;
-      }
-      const data = payload as LogEntry | LogLevelCommand;
-      if (isLogLevelCommand(data)) {
-        const senderId = (event as { sender?: { id?: number } })?.sender?.id;
-        if (!allowedSenderIds || senderId === undefined || !allowedSenderIds.has(senderId)) {
+  return registry.subscribe(
+    channel,
+    { ingest, onLevelCommand },
+    () =>
+      (event: unknown, rawPayload: unknown): void => {
+        let payload = rawPayload;
+        if (
+          payload &&
+          typeof payload === 'object' &&
+          (payload as { __lograilIpcEnvelope?: unknown }).__lograilIpcEnvelope === true &&
+          typeof (payload as { id?: unknown }).id === 'string'
+        ) {
+          const envelope = payload as { id: string; entry: LogEntry };
+          const sender = event as {
+            reply?: (channel: string, payload: unknown) => void;
+            sender?: { send?: (channel: string, payload: unknown) => void };
+          };
+          const ack = { __lograilAck: true, id: envelope.id };
+          if (typeof sender.reply === 'function') sender.reply(channel, ack);
+          else if (typeof sender.sender?.send === 'function') sender.sender.send(channel, ack);
+          payload = envelope.entry;
+        }
+        const data = payload as LogEntry | LogLevelCommand;
+        if (isLogLevelCommand(data)) {
+          const senderId = (event as { sender?: { id?: number } })?.sender?.id;
+          if (!allowedSenderIds || senderId === undefined || !allowedSenderIds.has(senderId)) {
+            return;
+          }
+          for (const sub of registry.subscribers(channel)) {
+            sub.onLevelCommand?.(normalizeLevel(data.level));
+          }
           return;
         }
-        for (const sub of subscribers) {
-          sub.onLevelCommand?.(normalizeLevel(data.level));
+        const entry = data as LogEntry;
+        for (const sub of registry.subscribers(channel)) {
+          // Copy-on-write: mark renderer-origin with a Symbol outside the
+          // user-visible metadata, so formatters/transports never render it.
+          const marked = { ...entry } as LogEntry & {
+            [RENDERER_PROCESS_SYMBOL]: 'renderer';
+          };
+          marked[RENDERER_PROCESS_SYMBOL] = 'renderer';
+          sub.ingest(marked);
         }
-        return;
-      }
-      const entry = data as LogEntry;
-      for (const sub of subscribers) {
-        // Copy-on-write: mark renderer-origin with a Symbol outside the
-        // user-visible metadata, so formatters/transports never render it.
-        const marked = { ...entry } as LogEntry & {
-          [RENDERER_PROCESS_SYMBOL]: 'renderer';
-        };
-        marked[RENDERER_PROCESS_SYMBOL] = 'renderer';
-        sub.ingest(marked);
-      }
-    };
-    ipcMain.on(channel, handler);
-    channelState = { subscribers, handler };
-    stateMap.set(channel, channelState);
-  }
-  channelState.subscribers.push({ ingest, onLevelCommand });
-  return () => {
-    const idx = channelState.subscribers.findIndex(
-      (s) => s.ingest === ingest && s.onLevelCommand === onLevelCommand,
-    );
-    if (idx !== -1) channelState.subscribers.splice(idx, 1);
-    if (channelState.subscribers.length === 0) {
-      stateMap.delete(channel);
-      ipcMain.removeListener(channel, channelState.handler);
-    }
-  };
+      },
+  );
 }

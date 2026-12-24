@@ -3,12 +3,7 @@ import type { Formatter } from '../pipeline/formatter.js';
 import { createLineFormatter } from '../pipeline/formatter.js';
 import type { Transport } from './transport.js';
 import { execFile, osPlatform } from '../shims/index.js';
-
-// Captured at module load so error reporting never recurses into the logger.
-const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
-  typeof console !== 'undefined' && typeof console.error === 'function'
-    ? console.error.bind(console)
-    : () => {};
+import { CircuitBreaker, RAW_CONSOLE_ERROR } from './infrastructure.js';
 
 export interface WindowsEventLogTransportOptions {
   name?: string;
@@ -56,10 +51,9 @@ export class WindowsEventLogTransport implements Transport {
   private source: string;
   private eventId: number;
 
-  private consecutiveFailures = 0;
-  private breakerOpenUntil = 0;
   private static readonly BREAK_AFTER = 10;
   private static readonly OPEN_MS = 5_000;
+  private readonly breaker: CircuitBreaker;
 
   constructor(options: WindowsEventLogTransportOptions = {}) {
     this.name = options.name ?? 'windows-event-log';
@@ -67,16 +61,32 @@ export class WindowsEventLogTransport implements Transport {
     this.log = options.log ?? this.name;
     this.source = options.source ?? this.name;
     this.eventId = options.eventId ?? 1;
+    this.breaker = new CircuitBreaker({
+      label: `windows-event-log transport (${this.name})`,
+      breakAfter: WindowsEventLogTransport.BREAK_AFTER,
+      openMs: WindowsEventLogTransport.OPEN_MS,
+      onTrip: (err, entry) => this.onError?.(err, entry),
+      onPreTrip: (err) =>
+        RAW_CONSOLE_ERROR(
+          `[lograil] windows-event-log transport (${this.name}) write failed:`,
+          err,
+        ),
+    });
   }
 
   private available(): boolean {
     return typeof execFile === 'function' && osPlatform() === 'win32';
   }
 
-  write(entry: LogEntry, formatted: string): void {
+  /** Deliver one entry; returning a promise lets the core queue serialize spawns. */
+  write(entry: LogEntry, formatted: string): Promise<void> {
     if (!this.available()) {
-      this.reportUnavailable();
-      return;
+      this.breaker.fail(
+        new Error('windows-event-log transport: not available on this platform'),
+        entry,
+        true,
+      );
+      return Promise.resolve();
     }
     const id =
       typeof entry.metadata?.wevtid === 'number' ? (entry.metadata.wevtid as number) : this.eventId;
@@ -86,50 +96,30 @@ export class WindowsEventLogTransport implements Transport {
     // -d is the message body
     const type =
       entry.levelName === 'error' || entry.levelName === 'fatal' ? 'error' : 'information';
-    execFile(
-      'eventcreate.exe',
-      ['/t', type, '/l', this.log, '/so', this.source, '/d', formatted, '/id', String(id)],
-      {},
-      (err) => this.onResult(err, entry),
-    );
+    try {
+      return new Promise<void>((resolve) => {
+        execFile(
+          'eventcreate.exe',
+          ['/t', type, '/l', this.log, '/so', this.source, '/d', formatted, '/id', String(id)],
+          {},
+          (err) => {
+            this.onResult(err, entry);
+            resolve();
+          },
+        );
+      });
+    } catch (err) {
+      this.onResult(err, entry);
+      return Promise.resolve();
+    }
   }
 
   private onResult(err: unknown, entry: LogEntry): void {
     if (!err) {
-      this.consecutiveFailures = 0;
-      this.breakerOpenUntil = 0;
+      this.breaker.reset();
       return;
     }
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    this.consecutiveFailures += 1;
-    if (breakerOpen) {
-      this.breakerOpenUntil = Date.now() + WindowsEventLogTransport.OPEN_MS;
-      return;
-    }
-    if (this.consecutiveFailures >= WindowsEventLogTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + WindowsEventLogTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(err instanceof Error ? err : new Error(String(err)), entry);
-    } else if (this.consecutiveFailures === 1) {
-      RAW_CONSOLE_ERROR(`[lograil] windows-event-log transport (${this.name}) write failed:`, err);
-    }
-  }
-
-  private reportUnavailable(): void {
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    if (breakerOpen) {
-      this.breakerOpenUntil = Date.now() + WindowsEventLogTransport.OPEN_MS;
-      return;
-    }
-    this.consecutiveFailures += 1;
-    if (this.consecutiveFailures >= WindowsEventLogTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + WindowsEventLogTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(
-        new Error('windows-event-log transport: not available on this platform'),
-        {} as LogEntry,
-      );
-    }
+    this.breaker.fail(err instanceof Error ? err : new Error(String(err)), entry);
   }
 
   close(): void {

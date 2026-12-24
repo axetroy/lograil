@@ -3,11 +3,7 @@ import type { Formatter } from '../pipeline/formatter.js';
 import { createLineFormatter } from '../pipeline/formatter.js';
 import type { Transport } from './transport.js';
 import { spawn, osPlatform } from '../shims/index.js';
-// Captured at module load so error reporting never recurses into the logger.
-const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
-  typeof console !== 'undefined' && typeof console.error === 'function'
-    ? console.error.bind(console)
-    : () => {};
+import { CircuitBreaker, RAW_CONSOLE_ERROR } from './infrastructure.js';
 
 /**
  * Minimal structural view of the `ChildProcess` we actually use, so the
@@ -61,16 +57,26 @@ export class JournaldTransport implements Transport {
 
   private child: JournaldChild | undefined;
   private starting = false;
-  private consecutiveFailures = 0;
-  private breakerOpenUntil = 0;
   private static readonly BREAK_AFTER = 10;
   private static readonly OPEN_MS = 5_000;
+  private readonly breaker: CircuitBreaker;
 
   constructor(options: JournaldTransportOptions = {}) {
     this.name = options.name ?? 'journald';
     this.formatter = options.formatter ?? createLineFormatter();
     this.fields = { IDENTIFIER: this.name, ...options.fields };
     this.fixedPriority = options.priority;
+    this.breaker = new CircuitBreaker({
+      label: `journald transport (${this.name})`,
+      breakAfter: JournaldTransport.BREAK_AFTER,
+      openMs: JournaldTransport.OPEN_MS,
+      onTrip: (err, entry) => this.onError?.(err, entry),
+      onPreTrip: (err) =>
+        RAW_CONSOLE_ERROR(
+          `[lograil] journald transport (${this.name}): failed to start systemd-cat`,
+          err,
+        ),
+    });
   }
 
   private available(): boolean {
@@ -105,43 +111,35 @@ export class JournaldTransport implements Transport {
     child.on('error', (err) => {
       if (this.child === child) this.child = undefined;
       this.starting = false;
-      this.consecutiveFailures += 1;
+      this.breaker.recordFailure();
       cb(err instanceof Error ? err : new Error(String(err)));
     });
     child.on('exit', (code: unknown) => {
       if (this.child === child) this.child = undefined;
       this.starting = false;
       if (typeof code === 'number' && code !== 0) {
-        this.consecutiveFailures += 1;
+        this.breaker.recordFailure();
       }
     });
     this.child = child;
     this.starting = false;
-    this.consecutiveFailures = 0;
-    this.breakerOpenUntil = 0;
+    this.breaker.reset();
     cb(null);
   }
 
   private onSpawnError(err: unknown, cb: (e: Error | null) => void): void {
     const e = err instanceof Error ? err : new Error(String(err));
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    this.consecutiveFailures += 1;
-    if (!breakerOpen && this.consecutiveFailures >= JournaldTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + JournaldTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(e, {} as LogEntry);
-    } else if (this.consecutiveFailures === 1) {
-      RAW_CONSOLE_ERROR(
-        `[lograil] journald transport (${this.name}): failed to start systemd-cat`,
-        e,
-      );
-    }
+    this.breaker.fail(e, {} as LogEntry);
     cb(e);
   }
 
   write(entry: LogEntry, formatted: string): void {
     if (!this.available()) {
-      this.reportUnavailable(entry);
+      this.breaker.fail(
+        new Error('journald transport: systemd-cat not available on this platform'),
+        entry,
+        true,
+      );
       return;
     }
     const line = formatted;
@@ -150,10 +148,7 @@ export class JournaldTransport implements Transport {
       try {
         this.child!.stdin.write(line + '\n', (writeErr) => {
           if (writeErr) this.onWriteFailure(entry);
-          else {
-            this.consecutiveFailures = 0;
-            this.breakerOpenUntil = 0;
-          }
+          else this.breaker.reset();
         });
       } catch {
         this.onWriteFailure(entry);
@@ -162,34 +157,7 @@ export class JournaldTransport implements Transport {
   }
 
   private onWriteFailure(entry: LogEntry): void {
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    this.consecutiveFailures += 1;
-    if (breakerOpen) {
-      this.breakerOpenUntil = Date.now() + JournaldTransport.OPEN_MS;
-      return;
-    }
-    if (this.consecutiveFailures >= JournaldTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + JournaldTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(new Error('journald: systemd-cat write failed'), entry);
-    }
-  }
-
-  private reportUnavailable(entry: LogEntry): void {
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    if (breakerOpen) {
-      this.breakerOpenUntil = Date.now() + JournaldTransport.OPEN_MS;
-      return;
-    }
-    this.consecutiveFailures += 1;
-    if (this.consecutiveFailures >= JournaldTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + JournaldTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(
-        new Error('journald transport: systemd-cat not available on this platform'),
-        entry,
-      );
-    }
+    this.breaker.fail(new Error('journald: systemd-cat write failed'), entry, true);
   }
 
   close(): void {

@@ -3,6 +3,7 @@ import { createElectronMainRuntime } from './electron-main.js';
 import type { ElectronMainRuntimeOptions } from './electron-main.js';
 import { createElectronRendererRuntime } from './electron-renderer.js';
 import type { ElectronRendererRuntimeOptions } from './electron-renderer.js';
+import { getElectron } from './electron-binding.js';
 
 export { createElectronMainRuntime } from './electron-main.js';
 export type { ElectronMainRuntimeOptions } from './electron-main.js';
@@ -49,27 +50,20 @@ export function createElectronRuntime(options: ElectronRuntimeOptions = {}): Run
   return isMainProcess()
     ? createElectronMainRuntime(options)
     : createElectronRendererRuntime({
-        // Only attempt the `require('electron')` IPC fallback when the caller
-        // has not injected an `ipcRenderer`. The require is wrapped in a
-        // try/catch so a missing Electron install (or a bundler that stripped
-        // it) degrades gracefully to `undefined` instead of throwing at
-        // auto-detection time.
+        // Only resolve the `electron` module through the single binding entry
+        // point when the caller has not injected an `ipcRenderer`. Wrapped in
+        // try/catch so a missing Electron install (or a browser bundle with the
+        // binding stubbed out) degrades gracefully to `undefined`.
         ipcRenderer: safeRequireIpcRenderer(),
         ...options,
       });
 }
 
-/** Best-effort `require('electron').ipcRenderer`; returns `undefined` when unavailable. */
+/** Best-effort `ipcRenderer` via the single `electron-binding` entry point. */
 function safeRequireIpcRenderer():
   { send: (channel: string, ...args: unknown[]) => void } | undefined {
-  if (typeof require !== 'function') return undefined;
   try {
-    const electronModule: {
-      ipcRenderer?: { send: (channel: string, ...args: unknown[]) => void };
-    } =
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('electron');
-    return electronModule?.ipcRenderer;
+    return getElectron()?.ipcRenderer;
   } catch {
     return undefined;
   }

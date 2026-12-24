@@ -4,12 +4,7 @@ import { createLineFormatter } from '../pipeline/formatter.js';
 import type { Transport } from './transport.js';
 import { levelToSyslogPriority } from './os-native.js';
 import { execFile, osPlatform, sendUdpDatagram } from '../shims/index.js';
-
-// Captured at module load so error reporting never recurses into the logger.
-const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
-  typeof console !== 'undefined' && typeof console.error === 'function'
-    ? console.error.bind(console)
-    : () => {};
+import { CircuitBreaker, RAW_CONSOLE_ERROR } from './infrastructure.js';
 
 /**
  * RFC 5424 facility number. The transport prefixes each message with the
@@ -73,10 +68,9 @@ export class SyslogTransport implements Transport {
   private tag: string;
   private loggerPath: string;
 
-  private consecutiveFailures = 0;
-  private breakerOpenUntil = 0;
   private static readonly BREAK_AFTER = 50;
   private static readonly OPEN_MS = 5_000;
+  private readonly breaker: CircuitBreaker;
 
   constructor(options: SyslogTransportOptions = {}) {
     this.name = options.name ?? 'syslog';
@@ -87,6 +81,14 @@ export class SyslogTransport implements Transport {
     this.port = options.port ?? 514;
     this.tag = options.tag ?? this.name;
     this.loggerPath = options.loggerPath ?? 'logger';
+    this.breaker = new CircuitBreaker({
+      label: `syslog transport (${this.name})`,
+      breakAfter: SyslogTransport.BREAK_AFTER,
+      openMs: SyslogTransport.OPEN_MS,
+      onTrip: (err, entry) => this.onError?.(err, entry),
+      onPreTrip: (err) =>
+        RAW_CONSOLE_ERROR(`[lograil] syslog transport (${this.name}) write failed:`, err),
+    });
   }
 
   private available(): boolean {
@@ -96,69 +98,62 @@ export class SyslogTransport implements Transport {
     return typeof execFile === 'function' && osPlatform() !== 'browser';
   }
 
-  write(entry: LogEntry, formatted: string): void {
+  /**
+   * Deliver one entry. Returns a promise that settles when the OS command or
+   * datagram completes, so the logger's core queue serializes writes and never
+   * forks more than one process at a time.
+   */
+  write(entry: LogEntry, formatted: string): Promise<void> {
     if (!this.available()) {
-      this.reportUnavailable();
-      return;
+      this.breaker.fail(new Error('syslog transport: not available on this platform'), entry, true);
+      return Promise.resolve();
     }
     const pri = this.facility * 8 + levelToSyslogPriority(entry.levelName);
+    const done = (err: unknown): void => this.onResult(err, entry);
 
-    if (this.protocol === 'local') {
-      // `logger -t <tag> -p <facility>.<priority> <message>`
-      // (No `-s`: it's non-portable across BSD/POSIX variants.)
-      execFile(
-        this.loggerPath,
-        [
-          '-t',
-          this.tag,
-          '-p',
-          `${this.facility}.${levelToSyslogPriority(entry.levelName)}`,
-          formatted,
-        ],
-        {},
-        (err) => this.onResult(err, entry),
-      );
-    } else {
+    try {
+      if (this.protocol === 'local') {
+        // `logger -t <tag> -p <facility>.<priority> <message>`
+        // (No `-s`: it's non-portable across BSD/POSIX variants.)
+        return new Promise<void>((resolve) => {
+          execFile(
+            this.loggerPath,
+            [
+              '-t',
+              this.tag,
+              '-p',
+              `${this.facility}.${levelToSyslogPriority(entry.levelName)}`,
+              formatted,
+            ],
+            {},
+            (err) => {
+              done(err);
+              resolve();
+            },
+          );
+        });
+      }
       // UDP: send a raw `<pri>timestamp host tag: msg` datagram via node:dgram.
       const ts = entry.time.replace('T', ' ').replace('Z', '');
       const line = `<${pri}>${ts} ${this.host} ${this.tag}: ${formatted}\n`;
-      sendUdpDatagram(this.host, this.port, line, (err) => this.onResult(err, entry));
+      return new Promise<void>((resolve) => {
+        sendUdpDatagram(this.host, this.port, line, (err) => {
+          done(err);
+          resolve();
+        });
+      });
+    } catch (err) {
+      done(err);
+      return Promise.resolve();
     }
   }
 
   private onResult(err: unknown, entry: LogEntry): void {
     if (!err) {
-      this.consecutiveFailures = 0;
-      this.breakerOpenUntil = 0;
+      this.breaker.reset();
       return;
     }
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    this.consecutiveFailures += 1;
-    if (breakerOpen) {
-      this.breakerOpenUntil = Date.now() + SyslogTransport.OPEN_MS;
-      return;
-    }
-    if (this.consecutiveFailures >= SyslogTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + SyslogTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(err instanceof Error ? err : new Error(String(err)), entry);
-    } else if (this.consecutiveFailures === 1) {
-      RAW_CONSOLE_ERROR(`[lograil] syslog transport (${this.name}) write failed:`, err);
-    }
-  }
-
-  private reportUnavailable(): void {
-    const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-    if (breakerOpen) {
-      this.breakerOpenUntil = Date.now() + SyslogTransport.OPEN_MS;
-      return;
-    }
-    this.consecutiveFailures += 1;
-    if (this.consecutiveFailures >= SyslogTransport.BREAK_AFTER) {
-      this.breakerOpenUntil = Date.now() + SyslogTransport.OPEN_MS;
-      this.consecutiveFailures = 0;
-      this.onError?.(new Error('syslog transport: not available on this platform'), {} as LogEntry);
-    }
+    this.breaker.fail(err instanceof Error ? err : new Error(String(err)), entry);
   }
 
   close(): void {

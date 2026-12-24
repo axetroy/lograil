@@ -226,11 +226,13 @@ export interface OtlpTransportOptions {
    */
   batchSize?: number;
   /**
-   * Callback invoked when a request fails (network error or non-2xx response).
-   * Receives the raw error / `Error('OTLP HTTP <status> <statusText>')`.
+   * Callback invoked when a request fails (network error or non-2xx response),
+   * or when the core transport queue reports a delivery error. Receives the
+   * raw error / `Error('OTLP HTTP <status> <statusText>')` and, when available,
+   * the associated log entry.
    * @default `console.error`
    */
-  onError?: (err: unknown) => void;
+  onError?: (err: unknown, entry?: LogEntry) => void;
   /**
    * Number of retry attempts per batch on transient failure (network error or
    * 5xx). Retries use exponential backoff starting at `retryInitialDelayMs`.
@@ -283,7 +285,9 @@ export class OtlpTransport implements Transport {
   private readonly headers: Record<string, string>;
   private readonly scopeName: string;
   private readonly batchSize: number;
-  private errorHandler: (err: unknown) => void;
+  private readonly errorHandler: (err: unknown, entry?: LogEntry) => void;
+  /** Transport contract hook: forwards core-reported errors to `options.onError`. */
+  onError?: (err: unknown, entry: LogEntry) => void;
   private readonly resourceAttributes: OtlpAttribute[];
   private queue: OtlpLogRecord[] = [];
   private flushPromise: Promise<void> | null = null;
@@ -306,10 +310,6 @@ export class OtlpTransport implements Transport {
   private readonly retryMaxDelayMs: number;
   private readonly maxQueueSize: number;
   private onQueueOverflow: ((entry: LogEntry, queueDepth: number) => void) | undefined;
-  /** Optional per-transport queue limit enforced by the Logger dispatch. */
-  queueLimit?: number;
-  /** Optional overflow callback wired from the Logger dispatch. */
-  onOverflow?: (entry: LogEntry, queueDepth: number) => void;
 
   constructor(options: OtlpTransportOptions = {}) {
     this.name = 'otlp';
@@ -320,6 +320,7 @@ export class OtlpTransport implements Transport {
     this.batchSize = options.batchSize && options.batchSize > 0 ? options.batchSize : 100;
     this.errorHandler =
       options.onError ?? ((err) => console.error('[lograil] OTLP send failed:', err));
+    if (options.onError) this.onError = (err, entry) => options.onError?.(err, entry);
     const maxRetries =
       options.maxRetries !== undefined ? Math.max(0, Math.floor(options.maxRetries)) : 3;
     this.retryInitialDelayMs = options.retryInitialDelayMs ?? 250;
@@ -412,9 +413,9 @@ export class OtlpTransport implements Transport {
       for (const b of retriedFailed) for (const r of b) retriedRecordIds.add(r);
       this.queue.unshift(...retriedFailed.flat());
       while (this.queue.length > 0) {
-        // grab a snapshot of the current queue as the batch to send.
-        // entries written after this point go into the next iteration.
-        const batch = this.queue.splice(0);
+        // Take at most `batchSize` records per POST; entries written after this
+        // point (or beyond the cap) stay queued for the next iteration.
+        const batch = this.queue.splice(0, this.batchSize);
         let delay = this.retryInitialDelayMs;
         let delivered = false;
         for (let attempt = 1; attempt <= this.maxRetries + 1; attempt++) {

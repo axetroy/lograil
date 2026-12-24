@@ -1,21 +1,18 @@
-import type { LogEntry } from '../types.js';
-import type { Transport } from './transport.js';
-import type { LogLevelCommand } from '../types.js';
+import type { LogEntry, LogLevelCommand } from '../types.js';
 import { isLogLevelCommand, normalizeLevel } from '../types.js';
+import type { Transport } from './transport.js';
+import { ChannelRegistry, CircuitBreaker, RAW_CONSOLE_ERROR } from './infrastructure.js';
 
-// Captured at module load so error reporting never recurses into itself.
-const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
-  typeof console !== 'undefined' && typeof console.error === 'function'
-    ? console.error.bind(console)
-    : () => {};
 /** IPC channel for cluster worker → primary communication. */
 export const CLUSTER_IPC_CHANNEL = 'lograil:cluster:log';
+
 export interface ClusterIpcTransportOptions {
   /** IPC channel used to reach the primary process. */
   channel?: string;
   /** Transport name. */
   name?: string;
 }
+
 /**
  * Worker-side transport that sends entries to the primary process via
  * `process.send()`. Safe to import in non-cluster environments — the write
@@ -32,73 +29,58 @@ export class ClusterIpcTransport implements Transport {
   readonly name: string;
   readonly needsFormatted = false;
   private readonly channel: string;
-  private readonly pending = new Set<Promise<void>>();
   /** Optional hook, forwarded to the logger when the breaker opens. */
   onError?: (err: unknown, entry: LogEntry) => void;
-  private consecutiveFailures = 0;
-  private breakerOpenUntil = 0;
-  // Tuned for the cluster IPC case: 5 failures → 5 s open window.
   private static readonly BREAK_AFTER = 5;
   private static readonly OPEN_MS = 5_000;
+  private readonly breaker: CircuitBreaker;
 
   constructor(options: ClusterIpcTransportOptions = {}) {
     this.name = options.name ?? 'cluster-ipc';
     this.channel = options.channel ?? CLUSTER_IPC_CHANNEL;
+    this.breaker = new CircuitBreaker({
+      label: 'cluster-ipc',
+      breakAfter: ClusterIpcTransport.BREAK_AFTER,
+      openMs: ClusterIpcTransport.OPEN_MS,
+      onTrip: (_err, entry) =>
+        this.onError?.(
+          new Error(
+            `cluster-ipc: primary unreachable ${ClusterIpcTransport.BREAK_AFTER} times in a row; breaker open for ${ClusterIpcTransport.OPEN_MS}ms`,
+          ),
+          entry,
+        ),
+      onPreTrip: (err) => RAW_CONSOLE_ERROR('[lograil] cluster-ipc primary unreachable:', err),
+    });
   }
 
-  write(entry: LogEntry, _formatted: string): void {
+  /**
+   * Send one entry. Returns a promise that settles on the IPC callback, so the
+   * logger's core queue serializes writes and cannot accumulate unbounded
+   * pending deliveries against a dead primary.
+   */
+  write(entry: LogEntry, _formatted: string): Promise<void> {
+    const proc = process as unknown as {
+      send?: (message: unknown, callback?: (err?: Error) => void) => boolean;
+    };
+    if (typeof proc.send !== 'function') return Promise.resolve();
+    // While the breaker is open we still attempt delivery on every write
+    // (so the channel can recover as soon as the peer comes back), but
+    // per-entry error reporting is suppressed by the breaker.
+    const message =
+      this.channel === CLUSTER_IPC_CHANNEL
+        ? entry
+        : { __lograilCluster: true, channel: this.channel, entry };
     try {
-      const proc = process as unknown as {
-        send?: (message: unknown, callback?: (err?: Error) => void) => boolean;
-      };
-      if (typeof proc.send === 'function') {
-        // While the breaker is open we still attempt delivery on every write
-        // (so the channel can recover as soon as the peer comes back), but
-        // we suppress the per-entry error reporting that would otherwise
-        // spam the console. A single "breaker open" diagnostic is emitted
-        // when the breaker trips; individual failures inside the open
-        // window are silent.
-        const breakerOpen = this.breakerOpenUntil > 0 && Date.now() < this.breakerOpenUntil;
-        const message =
-          this.channel === CLUSTER_IPC_CHANNEL
-            ? entry
-            : { __lograilCluster: true, channel: this.channel, entry };
-        let resolvePending: () => void = () => {};
-        const pending = new Promise<void>((resolve) => {
-          resolvePending = resolve;
+      return new Promise<void>((resolve) => {
+        proc.send?.(message, (err?: Error) => {
+          if (err) this.breaker.fail(err, entry);
+          else this.breaker.reset();
+          resolve();
         });
-        this.pending.add(pending);
-        proc.send(message, (err?: Error) => {
-          this.pending.delete(pending);
-          resolvePending();
-          if (err) {
-            if (breakerOpen) {
-              // Still failing while the breaker is open — extend the window
-              // so a permanently-dead peer does not produce unbounded noise.
-              this.breakerOpenUntil = Date.now() + ClusterIpcTransport.OPEN_MS;
-              return;
-            }
-            this.consecutiveFailures += 1;
-            if (this.consecutiveFailures >= ClusterIpcTransport.BREAK_AFTER) {
-              this.breakerOpenUntil = Date.now() + ClusterIpcTransport.OPEN_MS;
-              this.consecutiveFailures = 0;
-              this.onError?.(
-                new Error(
-                  `cluster-ipc: primary unreachable ${ClusterIpcTransport.BREAK_AFTER} times in a row; breaker open for ${ClusterIpcTransport.OPEN_MS}ms`,
-                ),
-                entry,
-              );
-            } else {
-              RAW_CONSOLE_ERROR('[lograil] cluster-ipc primary unreachable:', err);
-            }
-          } else {
-            this.consecutiveFailures = 0;
-            this.breakerOpenUntil = 0;
-          }
-        });
-      }
+      });
     } catch {
       /* process.send unavailable — drop silently */
+      return Promise.resolve();
     }
   }
 
@@ -116,24 +98,16 @@ export class ClusterIpcTransport implements Transport {
             : { __lograilCluster: true, channel: this.channel, command: cmd };
         proc.send(message, (err?: Error) => {
           if (err) {
-            this.consecutiveFailures += 1;
+            this.breaker.recordFailure();
             RAW_CONSOLE_ERROR('[lograil] cluster-ipc level command failed:', err);
           } else {
-            this.consecutiveFailures = 0;
-            this.breakerOpenUntil = 0;
+            this.breaker.reset();
           }
         });
       }
     } catch {
       /* process.send unavailable — drop silently */
     }
-  }
-
-  async close(): Promise<void> {
-    await this.flush();
-  }
-  async flush(): Promise<void> {
-    await Promise.all(Array.from(this.pending));
   }
 }
 
@@ -144,33 +118,22 @@ export interface ClusterReceiverOptions {
   channel?: string;
 }
 
-/**
- * Subscriber entry tracked on `globalThis` so that multiple bundled copies of
- * this module (e.g. from node_modules hoisting or chunk splitting) share the
- * same registration set instead of each keeping their own independent one.
- */
-interface _ClusterSubscriber {
-  ingest: (entry: LogEntry) => void;
-  onLevelCommand?: (level: number) => void;
-}
-
-interface _ClusterProcessState {
-  subscribers: _ClusterSubscriber[];
-  handler: (message: unknown) => void;
-}
-
-const _STATE_CLUSTER = Symbol('lograil:cluster-ipc:state');
-function _getClusterState(): Map<string, _ClusterProcessState> {
-  if (typeof globalThis !== 'undefined' && _STATE_CLUSTER in globalThis)
-    return globalThis[_STATE_CLUSTER as unknown as keyof typeof globalThis] as Map<
-      string,
-      _ClusterProcessState
-    >;
-  const m = new Map<string, _ClusterProcessState>();
-  if (typeof globalThis !== 'undefined')
-    (globalThis as Record<symbol, Map<string, _ClusterProcessState>>)[_STATE_CLUSTER] = m;
-  return m;
-}
+const STATE_CLUSTER = Symbol('lograil:cluster-ipc:state');
+const registry = new ChannelRegistry<string, LogEntry, (message: unknown) => void>(
+  STATE_CLUSTER,
+  (_channel, handler) => {
+    const proc = process as unknown as {
+      on?: (event: string, cb: (...a: unknown[]) => void) => void;
+    };
+    proc.on?.('message', handler);
+  },
+  (_channel, handler) => {
+    const proc = process as unknown as {
+      removeListener?: (event: string, cb: (...a: unknown[]) => void) => void;
+    };
+    proc.removeListener?.('message', handler);
+  },
+);
 
 /**
  * Primary-side helper: listen on the cluster IPC channel and feed received
@@ -193,72 +156,45 @@ export function registerClusterReceiver(
     removeListener?: (event: string, cb: (...args: unknown[]) => void) => void;
   };
   if (!proc.on || !proc.removeListener) return () => {};
-  const stateMap = _getClusterState();
-  let procState = stateMap.get(channel);
-  if (!procState) {
-    // First subscriber for this process — attach a single 'message' handler
-    // that fans out to all registered subscribers.
-    const subscribers: _ClusterSubscriber[] = [];
-    const handler = (message: unknown): void => {
-      if (
-        message &&
-        typeof message === 'object' &&
-        (message as Record<string, unknown>).__lograilCluster === true &&
-        (message as Record<string, unknown>).channel === channel
-      ) {
-        const wrapped = message as {
-          command?: LogLevelCommand;
-          entry?: LogEntry;
-        };
-        if (wrapped.command && isLogLevelCommand(wrapped.command)) {
-          for (const sub of subscribers) {
-            sub.onLevelCommand?.(normalizeLevel(wrapped.command.level));
-          }
-          return;
-        }
-        if (wrapped.entry) {
-          for (const sub of subscribers) sub.ingest(wrapped.entry);
-          return;
-        }
-      }
-      if (isLogLevelCommand(message)) {
-        for (const sub of subscribers) {
-          sub.onLevelCommand?.(normalizeLevel(message.level));
+  return registry.subscribe(channel, { ingest, onLevelCommand }, () => (message: unknown): void => {
+    if (
+      message &&
+      typeof message === 'object' &&
+      (message as Record<string, unknown>).__lograilCluster === true &&
+      (message as Record<string, unknown>).channel === channel
+    ) {
+      const wrapped = message as { command?: LogLevelCommand; entry?: LogEntry };
+      if (wrapped.command && isLogLevelCommand(wrapped.command)) {
+        for (const sub of registry.subscribers(channel)) {
+          sub.onLevelCommand?.(normalizeLevel(wrapped.command.level));
         }
         return;
       }
-      if (
-        message &&
-        typeof message === 'object' &&
-        'level' in message &&
-        'message' in message &&
-        'timestamp' in message
-      ) {
-        const entry = message as LogEntry;
-        for (const sub of subscribers) {
-          sub.ingest(entry);
-        }
+      if (wrapped.entry) {
+        for (const sub of registry.subscribers(channel)) sub.ingest(wrapped.entry);
+        return;
       }
-    };
-    proc.on('message', handler);
-    procState = { subscribers, handler };
-    stateMap.set(channel, procState);
-  }
-  procState.subscribers.push({ ingest, onLevelCommand });
-  return () => {
-    const idx = procState.subscribers.findIndex(
-      (s) => s.ingest === ingest && s.onLevelCommand === onLevelCommand,
-    );
-    if (idx !== -1) procState.subscribers.splice(idx, 1);
-    if (procState.subscribers.length === 0) {
-      proc.removeListener?.('message', procState.handler);
-      stateMap.delete(channel);
     }
-  };
+    if (isLogLevelCommand(message)) {
+      for (const sub of registry.subscribers(channel)) {
+        sub.onLevelCommand?.(normalizeLevel(message.level));
+      }
+      return;
+    }
+    if (
+      message &&
+      typeof message === 'object' &&
+      'level' in message &&
+      'message' in message &&
+      'timestamp' in message
+    ) {
+      const entry = message as LogEntry;
+      for (const sub of registry.subscribers(channel)) sub.ingest(entry);
+    }
+  });
 }
 
 /** Reset internal state for testing. */
 export function _resetClusterReceiverState(): void {
-  const stateMap = _getClusterState();
-  stateMap.clear();
+  registry.clear();
 }

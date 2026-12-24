@@ -199,6 +199,31 @@ describe('Logger', () => {
     expect(cb).toHaveBeenCalledWith(20);
   });
 
+  it('invokes a user-registered onLevelCommand callback on peer level commands', () => {
+    let commandHandler: ((level: number) => void) | undefined;
+    const runtime = {
+      name: 'node' as const,
+      now: () => 0,
+      pid: () => undefined,
+      hasFileSystem: () => false,
+      defaultTransports: () => [],
+      attachReceiver: (
+        _ingest: (entry: unknown) => void,
+        onLevelCommand?: (level: number) => void,
+      ) => {
+        commandHandler = onLevelCommand;
+        return () => {};
+      },
+    } as unknown as Logger['runtime'];
+    const logger = new Logger({ transports: [], runtime });
+    const cb = vi.fn();
+    logger.setOnLevelCommand(cb);
+    logger.initialize();
+    commandHandler?.(40);
+    expect(cb).toHaveBeenCalledWith(40);
+    expect(logger.getLevel()).toBe(40);
+  });
+
   it('destroy() restores the console replaced by redirectConsole() (P0)', async () => {
     const t = new MemoryTransport();
     const logger = new Logger({ transports: [t], level: 'debug' });

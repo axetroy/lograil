@@ -88,6 +88,9 @@ describe('cluster-ipc - error reporting', () => {
     // at module-load time) points at our spy.
     const spy = vi.fn();
     vi.stubGlobal('console', { ...console, error: spy });
+    // RAW_CONSOLE_ERROR is now shared from core/raw-console.js and captured when
+    // that module loads; reset the module registry so it captures the stub.
+    vi.resetModules();
     const { ClusterIpcTransport } = await import('../src/transport/cluster-ipc.js');
     const origSend = process.send;
     process.send = ((_msg: unknown, cb?: (error: Error | null) => void) => {

@@ -17,13 +17,8 @@ import { createContextStore, asyncContext, isEmptyRecord, EMPTY_RECORD } from '.
 import { freezeEntry, EMPTY_ARGS } from './entry.js';
 import { formatMessage, hasPrintfSpecifier } from './printf.js';
 import { TransportWriteQueue } from './transport-write-queue.js';
-
-// Captured at module load — before `redirectConsole` can replace `console.*` —
-// so the logger's own error reporting never recurses into itself.
-const RAW_CONSOLE_ERROR: (...args: unknown[]) => void =
-  typeof console !== 'undefined' && typeof console.error === 'function'
-    ? console.error.bind(console)
-    : () => {};
+import { RAW_CONSOLE_ERROR } from './raw-console.js';
+import { guardWithTimeout } from './write-timeout.js';
 
 function pad(n: number, len: number): string {
   let s = String(n);
@@ -177,8 +172,8 @@ export interface LoggerOptions {
    * queue exceeds this depth, the newest entry is dropped immediately and
    * reported via {@link LoggerErrorInfo} (`phase: 'transport'`, `source` set to
    * the transport name). A value of `0` disables the limit (backward-compatible).
-   * Applied after each transport's own `queueLimit` if both are set — the tighter
-   * bound wins. Default `10_000`.
+   * A transport's own `queueLimit` takes precedence when both are set.
+   * Default `10_000`.
    */
   maxQueueDepth?: number;
   /**
@@ -306,6 +301,8 @@ export class Logger implements LoggerMethods {
   private isChild = false;
   /** Cached peer process level. When set, takes precedence over local `level` in `getLevel()`. */
   private peerLevel?: number;
+  /** User-registered callback for peer level commands (see {@link setOnLevelCommand}). */
+  private onLevelCommandCallback?: (level: number) => void;
   /** Original local level before any peer command modifies it. Restored on destroy. */
   private originalLevel?: number;
   /** Tracks whether the local level was explicitly set via setLevel(). */
@@ -414,6 +411,7 @@ export class Logger implements LoggerMethods {
       if (this.runtime.attachReceiver) {
         const onPeerLevelCommand = (level: number): void => {
           this.peerLevel = level;
+          this.onLevelCommandCallback?.(level);
         };
         this.detachReceiver = this.runtime.attachReceiver(
           (entry: LogEntry) => this.ingestEntry(entry),
@@ -494,6 +492,7 @@ export class Logger implements LoggerMethods {
    * users should not call this directly.
    */
   setOnLevelCommand(cb: (level: number) => void): void {
+    this.onLevelCommandCallback = cb;
     this.runtime.onLevelCommand = cb;
   }
 
@@ -891,17 +890,7 @@ export class Logger implements LoggerMethods {
 
   /** Await a transport's async `write`, but never let it stall the queue. */
   private guardWrite(p: Promise<void>): Promise<void> {
-    if (!this.writeTimeoutMs) return p;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<void>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`transport write timed out after ${this.writeTimeoutMs}ms`)),
-        this.writeTimeoutMs,
-      );
-    });
-    return Promise.race([p, timeout]).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
+    return guardWithTimeout(p, this.writeTimeoutMs);
   }
 
   /** Await a transport's async `flush`, but never let it stall teardown. */

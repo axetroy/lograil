@@ -65,8 +65,7 @@
     "electron": false,
     "node:fs/promises": "./dist/esm/shims/index.browser.js",
     "node:path": "./dist/esm/shims/index.browser.js",
-    "node:os": "./dist/esm/shims/index.browser.js",
-    "process": "./dist/esm/runtime/process.browser.js"
+    "node:os": "./dist/esm/shims/index.browser.js"
   },
   "files": [
     "dist",

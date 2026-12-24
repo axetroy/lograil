@@ -1,5 +1,6 @@
 import type { LogEntry } from '../types.js';
 import type { Transport } from '../transport/transport.js';
+import { guardWithTimeout } from './write-timeout.js';
 
 export class TransportWriteQueue {
   private tail: Promise<void> = Promise.resolve();
@@ -41,7 +42,7 @@ export class TransportWriteQueue {
 
     void this.append(async () => {
       try {
-        await this.guardWrite(result);
+        await guardWithTimeout(result, this.writeTimeoutMs);
       } catch (err) {
         this.reportError(err, entry, onError);
       }
@@ -75,7 +76,7 @@ export class TransportWriteQueue {
     const result = this.invokeWrite(transport, entry, formatted, onError);
     if (!result) return;
     try {
-      await this.guardWrite(result);
+      await guardWithTimeout(result, this.writeTimeoutMs);
     } catch (err) {
       this.reportError(err, entry, onError);
     }
@@ -96,20 +97,6 @@ export class TransportWriteQueue {
       this.reportError(err, entry, onError);
     }
     return undefined;
-  }
-
-  private guardWrite(promise: Promise<void>): Promise<void> {
-    if (!this.writeTimeoutMs) return promise;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<void>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`transport write timed out after ${this.writeTimeoutMs}ms`)),
-        this.writeTimeoutMs,
-      );
-    });
-    return Promise.race([promise, timeout]).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
   }
 
   private finishTask(): void {
