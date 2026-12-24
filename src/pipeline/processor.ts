@@ -58,220 +58,24 @@ function compileMatcher(spec: string): Matcher {
 }
 
 /**
- * Fast-path detector for bare-key redaction lists (the built-in defaults and
- * common custom lists). Returns `true` when redaction could change something
- * in `node`'s object graph, without allocating a clone. `seen` guards against
- * cycles and repeated references.
+ * Unified redaction walker. Replaces any node whose path satisfies
+ * `shouldRedact(path)` with `replacement`, walking the structure without
+ * mutating the original. Returns the original reference when nothing changed
+ * (structural equality), so callers can short-circuit without cloning.
  *
- * Any `Error` counts as a hit because redaction always clones Errors
- * (registering the safe copy for {@link getRedactedError}).
- */
-/** Cheap pre-filter before lowercasing a property name for the bare-key set. */
-function isBareKey(
-  key: string,
-  bare: ReadonlySet<string>,
-  minKeyLen: number,
-  firstChars: ReadonlySet<string>,
-): boolean {
-  return (
-    key.length >= minKeyLen &&
-    (firstChars.has(key[0]) || firstChars.has(key[0].toLowerCase())) &&
-    bare.has(key.toLowerCase())
-  );
-}
-
-function containsBareSecret(
-  node: unknown,
-  bare: ReadonlySet<string>,
-  minKeyLen: number,
-  firstChars: ReadonlySet<string>,
-  stack: object[],
-): boolean {
-  if (node === null || typeof node !== 'object') return false;
-  if (node instanceof Error) return true;
-  // Only ancestors can form a cycle; shared sibling references are safe to walk.
-  if (stack.includes(node)) return false;
-  stack.push(node);
-  let hit = false;
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) {
-      if (containsBareSecret(node[i], bare, minKeyLen, firstChars, stack)) {
-        hit = true;
-        break;
-      }
-    }
-  } else if (node instanceof Map) {
-    for (const [k, v] of node) {
-      if (typeof k === 'string' && isBareKey(k, bare, minKeyLen, firstChars)) {
-        hit = true;
-        break;
-      }
-      if (containsBareSecret(v, bare, minKeyLen, firstChars, stack)) {
-        hit = true;
-        break;
-      }
-    }
-  } else if (node instanceof Set) {
-    let i = 0;
-    for (const v of node) {
-      if (i >= minKeyLen && bare.has(String(i))) {
-        hit = true;
-        break;
-      }
-      if (containsBareSecret(v, bare, minKeyLen, firstChars, stack)) {
-        hit = true;
-        break;
-      }
-      i++;
-    }
-  } else {
-    const obj = node as Record<string, unknown>;
-    for (const k in obj) {
-      if (
-        isBareKey(k, bare, minKeyLen, firstChars) ||
-        containsBareSecret(obj[k], bare, minKeyLen, firstChars, stack)
-      ) {
-        hit = true;
-        break;
-      }
-    }
-  }
-  stack.pop();
-  return hit;
-}
-
-/**
- * Structural redaction for bare-key lists only: mirrors {@link redactNode}
- * without building a path array or invoking per-key matcher closures. Each key
- * is tested with one `Set` lookup instead of walking every compiled matcher.
- */
-function redactBareNode(
-  node: unknown,
-  bare: ReadonlySet<string>,
-  replacement: unknown,
-  seen: WeakMap<object, unknown>,
-): unknown {
-  if (node !== null && typeof node === 'object' && seen.has(node)) {
-    return seen.get(node);
-  }
-  if (node instanceof Error) {
-    const error = node as Error & { cause?: unknown };
-    const out = Object.create(Object.getPrototypeOf(error)) as Error & { cause?: unknown };
-    seen.set(error, out);
-    redactedErrors.set(error, out);
-    let errorChanged = false;
-    const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
-      const current = field === 'cause' ? error.cause : error[field];
-      const matched = bare.has(field);
-      const value = matched
-        ? replacement
-        : field === 'cause'
-          ? redactBareNode(current, bare, replacement, seen)
-          : current;
-      if (field === 'cause' && current === undefined) return;
-      if (value !== current) errorChanged = true;
-      Object.defineProperty(out, field, {
-        value,
-        enumerable: field === 'message' || field === 'cause',
-        configurable: true,
-        writable: true,
-      });
-    };
-    copyErrorField('name');
-    copyErrorField('message');
-    if (typeof error.stack === 'string') copyErrorField('stack');
-    if ('cause' in error) copyErrorField('cause');
-    for (const key of Object.keys(error)) {
-      if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') continue;
-      const current = error[key as keyof typeof error];
-      const value = bare.has(key.toLowerCase())
-        ? replacement
-        : redactBareNode(current, bare, replacement, seen);
-      if (value !== current) errorChanged = true;
-      Object.defineProperty(out, key, {
-        value,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    if (!errorChanged) return error;
-    return out;
-  }
-  if (Array.isArray(node)) {
-    let changed = false;
-    const out: unknown[] = new Array(node.length);
-    seen.set(node, out);
-    for (let i = 0; i < node.length; i++) {
-      const r = redactBareNode(node[i], bare, replacement, seen);
-      out[i] = r;
-      if (r !== node[i]) changed = true;
-    }
-    return changed ? out : node;
-  }
-  if (node instanceof Map) {
-    let changed = false;
-    const out = new Map<unknown, unknown>();
-    seen.set(node, out);
-    for (const [key, value] of node) {
-      const matched = typeof key === 'string' && bare.has(key.toLowerCase());
-      const r = matched ? replacement : redactBareNode(value, bare, replacement, seen);
-      out.set(key, r);
-      if (r !== value) changed = true;
-    }
-    return changed ? out : node;
-  }
-  if (node instanceof Set) {
-    let changed = false;
-    let i = 0;
-    const out = new Set<unknown>();
-    seen.set(node, out);
-    for (const value of node) {
-      const matched = bare.has(String(i));
-      const r = matched ? replacement : redactBareNode(value, bare, replacement, seen);
-      out.add(r);
-      if (r !== value) changed = true;
-      i++;
-    }
-    return changed ? out : node;
-  }
-  if (node !== null && typeof node === 'object') {
-    let changed = false;
-    const obj = node as Record<string, unknown>;
-    const out = Object.create(null) as Record<string, unknown>;
-    seen.set(node, out);
-    for (const k of Object.keys(obj)) {
-      const v = obj[k];
-      const r = bare.has(k.toLowerCase())
-        ? replacement
-        : redactBareNode(v, bare, replacement, seen);
-      if (r !== v) changed = true;
-      Object.defineProperty(out, k, {
-        value: r,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-    return changed ? out : node;
-  }
-  return node;
-}
-
-/**
- * Recursively walk a value, replacing any node whose path matches one of
- * `matchers` with `replacement`. Returns the original reference when nothing
- * matched (structural equality), so callers can short-circuit without cloning.
+ * `seen` guards against cycles and repeated references; entries already in
+ * `seen` are returned as-is (their redacted clone was computed earlier).
  *
- * @param node   The value to walk (array, plain object, or primitive)
- * @param path   Current path accumulator — mutated in place via push/pop
- * @param matchers List of path-matchers; a match triggers replacement
- * @param replacement Value to insert in place of a matched node
+ * @param node         The value to walk (array, plain object, Map, Set, Error, primitive)
+ * @param path         Current path accumulator — mutated in place via push/pop
+ * @param shouldRedact Predicate that returns true when the node at `path` must be replaced
+ * @param replacement  Value to insert in place of a matched node
+ * @param seen         WeakMap from original node to its redacted clone
  */
-function redactNode(
+function redactValue(
   node: unknown,
   path: (string | number)[],
-  matchers: Matcher[],
+  shouldRedact: (path: (string | number)[]) => boolean,
   replacement: unknown,
   seen: WeakMap<object, unknown>,
 ): unknown {
@@ -287,11 +91,11 @@ function redactNode(
     const copyErrorField = (field: 'name' | 'message' | 'stack' | 'cause'): void => {
       const current = field === 'cause' ? error.cause : error[field];
       path.push(field);
-      const matched = matchers.some((m) => m(path));
+      const matched = shouldRedact(path);
       const value = matched
         ? replacement
         : field === 'cause'
-          ? redactNode(current, path, matchers, replacement, seen)
+          ? redactValue(current, path, shouldRedact, replacement, seen)
           : current;
       path.pop();
       if (field === 'cause' && current === undefined) return;
@@ -311,8 +115,10 @@ function redactNode(
       if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') continue;
       path.push(key);
       const current = error[key as keyof typeof error];
-      const matched = matchers.some((m) => m(path));
-      const value = matched ? replacement : redactNode(current, path, matchers, replacement, seen);
+      const matched = shouldRedact(path);
+      const value = matched
+        ? replacement
+        : redactValue(current, path, shouldRedact, replacement, seen);
       path.pop();
       if (value !== current) errorChanged = true;
       Object.defineProperty(out, key, {
@@ -331,11 +137,11 @@ function redactNode(
     seen.set(node, out);
     for (let i = 0; i < node.length; i++) {
       path.push(i);
-      if (matchers.some((m) => m(path))) {
+      if (shouldRedact(path)) {
         out[i] = replacement;
         changed = true;
       } else {
-        const r = redactNode(node[i], path, matchers, replacement, seen);
+        const r = redactValue(node[i], path, shouldRedact, replacement, seen);
         out[i] = r;
         if (r !== node[i]) changed = true;
       }
@@ -352,11 +158,11 @@ function redactNode(
     node.forEach((value, key) => {
       const k = key as string;
       path.push(k);
-      if (matchers.some((m) => m(path))) {
+      if (shouldRedact(path)) {
         out.set(key, replacement);
         changed = true;
       } else {
-        const r = redactNode(value, path, matchers, replacement, seen);
+        const r = redactValue(value, path, shouldRedact, replacement, seen);
         out.set(key, r);
         if (r !== value) changed = true;
       }
@@ -373,11 +179,11 @@ function redactNode(
     node.forEach((value, index) => {
       const k = String(index);
       path.push(k);
-      if (matchers.some((m) => m(path))) {
+      if (shouldRedact(path)) {
         out.add(replacement);
         changed = true;
       } else {
-        const r = redactNode(value, path, matchers, replacement, seen);
+        const r = redactValue(value, path, shouldRedact, replacement, seen);
         out.add(r);
         if (r !== value) changed = true;
       }
@@ -398,7 +204,7 @@ function redactNode(
     for (const k of Object.keys(node as Record<string, unknown>)) {
       path.push(k);
       const v = (node as Record<string, unknown>)[k];
-      if (matchers.some((m) => m(path))) {
+      if (shouldRedact(path)) {
         // `Object.defineProperty` sidesteps any special-key behaviour that a
         // plain assignment would trigger.
         Object.defineProperty(out, k, {
@@ -409,7 +215,7 @@ function redactNode(
         });
         changed = true;
       } else {
-        const r = redactNode(v, path, matchers, replacement, seen);
+        const r = redactValue(v, path, shouldRedact, replacement, seen);
         if (k === '__proto__') {
           Object.defineProperty(out, k, {
             value: r,
@@ -430,6 +236,131 @@ function redactNode(
   }
   return node;
 }
+
+/**
+ * Fast-path detector: returns `true` when redaction could change something in
+ * `node`'s object graph, without allocating a clone. `stack` guards against
+ * cycles and repeated references.
+ *
+ * Any `Error` counts as a hit because redaction always clones Errors
+ * (registering the safe copy for {@link getRedactedError}).
+ */
+/**
+ * Fast-path detector: returns `true` when redaction could change something in
+ * `node`'s object graph, without allocating a clone. `stack` guards against
+ * cycles; shared sibling references are safe to re-walk.
+ *
+ * Any `Error` counts as a hit because redaction always clones Errors
+ * (registering the safe copy for {@link getRedactedError}).
+ */
+function containsRedactable(
+  node: unknown,
+  path: (string | number)[],
+  shouldRedact: (path: (string | number)[]) => boolean,
+  stack: object[],
+): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (node instanceof Error) return true;
+  if (stack.includes(node)) return false;
+  stack.push(node);
+  let hit = false;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      path.push(i);
+      if (shouldRedact(path)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      if (containsRedactable(node[i], path, shouldRedact, stack)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      path.pop();
+    }
+  } else if (node instanceof Map) {
+    for (const [k, v] of node) {
+      const key = k as string;
+      path.push(key);
+      if (shouldRedact(path)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      if (containsRedactable(v, path, shouldRedact, stack)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      path.pop();
+    }
+  } else if (node instanceof Set) {
+    for (const v of node) {
+      path.push(String(node.size));
+      if (shouldRedact(path)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      if (containsRedactable(v, path, shouldRedact, stack)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      path.pop();
+    }
+  } else {
+    const obj = node as Record<string, unknown>;
+    for (const k of Object.keys(obj)) {
+      path.push(k);
+      if (shouldRedact(path)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      if (containsRedactable(obj[k], path, shouldRedact, stack)) {
+        hit = true;
+        path.pop();
+        break;
+      }
+      path.pop();
+    }
+  }
+  stack.pop();
+  return hit;
+}
+
+/**
+ * Build the `shouldRedact` predicate for bare-key lists. Bare keys are matched
+ * case-insensitively by the last path segment only (any depth). A cheap
+ * pre-filter (`minKeyLen` / `firstChars`) avoids lowercasing every key.
+ */
+function makeBareKeyRedactor(
+  bare: ReadonlySet<string>,
+  minKeyLen: number,
+  firstChars: ReadonlySet<string>,
+): (path: (string | number)[]) => boolean {
+  return (p) => {
+    const last = p[p.length - 1];
+    if (typeof last !== 'string') return false;
+    const key = last.toLowerCase();
+    if (key.length < minKeyLen) return false;
+    if (!firstChars.has(key[0]) && !firstChars.has(key[0].toUpperCase())) return false;
+    return bare.has(key);
+  };
+}
+
+/**
+ * Recursively walk a value, replacing any node whose path matches one of
+ * `matchers` with `replacement`. Returns the original reference when nothing
+ * matched (structural equality), so callers can short-circuit without cloning.
+ *
+ * @param node   The value to walk (array, plain object, or primitive)
+ * @param path   Current path accumulator — mutated in place via push/pop
+ * @param matchers List of path-matchers; a match triggers replacement
+ * @param replacement Value to insert in place of a matched node
+ */
 
 /**
  * Create a processor that redacts sensitive data before formatting. It walks
@@ -539,6 +470,9 @@ export function createRedactProcessor(
     }
   }
 
+  // Build a single `shouldRedact` predicate that both the pre-check and the
+  // walker use, so bare keys and path specs share one traversal engine.
+  let shouldRedact: (path: (string | number)[]) => boolean;
   if (pathSpecs.length === 0 && bareSet !== undefined) {
     const bare = bareSet;
     // Derive cheap key pre-filters from the actual key list (works for custom
@@ -550,87 +484,62 @@ export function createRedactProcessor(
       if (key.length < minKeyLen) minKeyLen = key.length;
       firstChars.add(key[0]);
     }
-    return (entry) => {
-      // Reused ancestor stack across all roots: no WeakSet allocation per entry.
-      const stack: object[] = [];
-      let hit = entry.error instanceof Error;
-      if (!hit) {
-        hit =
-          containsBareSecret(entry.context, bare, minKeyLen, firstChars, stack) ||
-          containsBareSecret(entry.metadata, bare, minKeyLen, firstChars, stack);
-      }
-      if (!hit) {
-        for (let i = 0; i < entry.args.length; i++) {
-          if (containsBareSecret(entry.args[i], bare, minKeyLen, firstChars, stack)) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      // Nothing to redact: return the same entry without allocating.
-      if (!hit) return entry;
-
-      const context = redactBareNode(entry.context, bare, replacement, new WeakMap()) as Record<
-        string,
-        unknown
-      >;
-      const metadata = redactBareNode(entry.metadata, bare, replacement, new WeakMap()) as Record<
-        string,
-        unknown
-      >;
-      let argsChanged = false;
-      let args = entry.args;
-      for (let i = 0; i < entry.args.length; i++) {
-        const a = entry.args[i];
-        const r = redactBareNode(a, bare, replacement, new WeakMap());
-        if (r !== a) {
-          if (!argsChanged) {
-            args = entry.args.slice();
-            argsChanged = true;
-          }
-          args[i] = r;
-        }
-      }
-      let errorChanged = false;
-      if (entry.error instanceof Error) {
-        const redactedError = redactBareNode(entry.error, bare, replacement, new WeakMap());
-        if (redactedError !== entry.error) {
-          entry.error = redactedError;
-          errorChanged = true;
-        }
-      }
-      if (
-        context === entry.context &&
-        metadata === entry.metadata &&
-        !argsChanged &&
-        !errorChanged
-      ) {
-        return entry;
-      }
-      return { ...entry, context, metadata, args: argsChanged ? args : entry.args };
-    };
+    shouldRedact = makeBareKeyRedactor(bare, minKeyLen, firstChars);
+  } else {
+    const matchers = effectiveKeys.map(compileMatcher);
+    shouldRedact = (p) => matchers.some((m) => m(p));
   }
 
-  const matchers = effectiveKeys.map(compileMatcher);
   return (entry) => {
-    const context = redactNode(entry.context, [], matchers, replacement, new WeakMap()) as Record<
-      string,
-      unknown
-    >;
-    const metadata = redactNode(entry.metadata, [], matchers, replacement, new WeakMap()) as Record<
-      string,
-      unknown
-    >;
+    // Fast-path pre-check: walk without allocating, short-circuit on first hit.
+    const stack: object[] = [];
+    let hit = entry.error instanceof Error;
+    if (!hit) {
+      hit =
+        containsRedactable(entry.context, [], shouldRedact, stack) ||
+        containsRedactable(entry.metadata, [], shouldRedact, stack);
+    }
+    if (!hit) {
+      for (let i = 0; i < entry.args.length; i++) {
+        if (containsRedactable(entry.args[i], [], shouldRedact, stack)) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    // Nothing to redact: return the same entry without allocating.
+    if (!hit) return entry;
+
+    const context = redactValue(
+      entry.context,
+      [],
+      shouldRedact,
+      replacement,
+      new WeakMap(),
+    ) as Record<string, unknown>;
+    const metadata = redactValue(
+      entry.metadata,
+      [],
+      shouldRedact,
+      replacement,
+      new WeakMap(),
+    ) as Record<string, unknown>;
     let argsChanged = false;
-    const args = entry.args.map((a) => {
-      const r = redactNode(a, [], matchers, replacement, new WeakMap());
-      if (r !== a) argsChanged = true;
-      return r;
-    });
+    let args = entry.args;
+    for (let i = 0; i < entry.args.length; i++) {
+      const a = entry.args[i];
+      const r = redactValue(a, [], shouldRedact, replacement, new WeakMap());
+      if (r !== a) {
+        if (!argsChanged) {
+          args = entry.args.slice();
+          argsChanged = true;
+        }
+        args[i] = r;
+      }
+    }
     let errorChanged = false;
     if (entry.error instanceof Error) {
-      const seen = new WeakMap<object, unknown>();
-      const redactedError = redactNode(entry.error, [], matchers, replacement, seen);
+      const redactedError = redactValue(entry.error, [], shouldRedact, replacement, new WeakMap());
       if (redactedError !== entry.error) {
         entry.error = redactedError;
         errorChanged = true;

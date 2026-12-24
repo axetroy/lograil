@@ -100,7 +100,11 @@ onMounted(writeExamples);
         </button>
       </div>
     </div>
-    <pre ref="output" class="playground-output" aria-live="polite"><code>{{ lines.join('\n') }}</code></pre>
+    <pre
+      ref="output"
+      class="playground-output"
+      aria-live="polite"
+    ><code>{{ lines.join('\n') }}</code></pre>
   </section>
 </template>
 

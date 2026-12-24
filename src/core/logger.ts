@@ -296,7 +296,6 @@ export class Logger implements LoggerMethods {
   private scopeFilter?: NamespaceFilter;
   /** Pipeline processor-list version at construction, used to skip a redundant
    *  second redaction when neither plugins nor late processors can add secrets. */
-  private pipelineVersionAtInit = 0;
   /** True for loggers created via `scope`/`child` (share the parent's plumbing). */
   private isChild = false;
   /** Cached peer process level. When set, takes precedence over local `level` in `getLevel()`. */
@@ -327,7 +326,7 @@ export class Logger implements LoggerMethods {
     }
     if (options.secure !== false) {
       this.finalRedactProcessor = createRedactProcessor();
-      this.pipeline.addProcessor(this.finalRedactProcessor);
+      this.pipeline.setFinalProcessor(this.finalRedactProcessor);
     }
     this.plugins = options.plugins ?? new PluginManager(this.buildPluginContext());
     this.transports = options.transports ?? [];
@@ -354,7 +353,6 @@ export class Logger implements LoggerMethods {
     this.writeTimeoutMs = options.writeTimeoutMs ?? 5000;
     this.flushTimeoutMs = options.flushTimeoutMs ?? 2000;
     this.maxQueueDepth = options.maxQueueDepth ?? 10_000;
-    this.pipelineVersionAtInit = this.pipeline.version;
     // Wire the pipeline/plugin error sinks into the unified handler.
     this.pipeline.onError = (err, info) => this.reportError(info.phase, err, info.entry);
     this.plugins.onError = (name, err, entry) => this.reportError('plugin', err, entry, name);
@@ -375,7 +373,6 @@ export class Logger implements LoggerMethods {
     this.plugins = parent.plugins;
     this.transports = parent.transports;
     this.finalRedactProcessor = parent.finalRedactProcessor;
-    this.pipelineVersionAtInit = parent.pipelineVersionAtInit;
     this.scopeFilter = parent.scopeFilter;
     this.context = opts.context ?? createContextStore();
     this.scopeName = opts.scope;
@@ -825,10 +822,7 @@ export class Logger implements LoggerMethods {
     // `finalRedactProcessor` runs as the last processor in the pipeline. Only
     // repeat it here when a plugin or a processor added after construction may
     // have injected new sensitive fields into the entry.
-    if (
-      this.finalRedactProcessor &&
-      (this.plugins.hasEntryInterceptors() || this.pipeline.version !== this.pipelineVersionAtInit)
-    ) {
+    if (this.finalRedactProcessor && this.plugins.hasEntryInterceptors()) {
       try {
         entry = this.finalRedactProcessor(entry);
       } catch (err) {

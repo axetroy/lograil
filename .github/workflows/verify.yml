@@ -47,8 +47,7 @@ jobs:
     name: Test & Typecheck (ubuntu-latest, Node 20)
     needs: lint
     runs-on: ubuntu-latest
-    env: &test-env
-      # Skip the Electron binary download during install (we only need its types).
+    env: &test-env # Skip the Electron binary download during install (we only need its types).
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
     steps: &test-steps
       - name: Checkout

@@ -23,9 +23,10 @@ export class Pipeline {
   private processors: Processor[];
   private formatter: Formatter;
   private cachedFilter: Filter | undefined = undefined;
-  /** Bumped whenever the processor list changes, so the logger can detect
-   *  processors added after construction (which may inject new secrets). */
-  private processorVersion = 0;
+  /** Terminal processor that always runs last in {@link process}, after every
+   * user-supplied processor. Used by {@link Logger} for the final redaction
+   * pass so secrets injected by user processors are still caught. */
+  private finalProcessor: Processor | undefined;
   /**
    * Error sink for a throwing {@link Filter} or {@link Processor}. The logger
    * wires this to its own global error handler; when unset, the throw is simply
@@ -45,14 +46,15 @@ export class Pipeline {
     this.cachedFilter = undefined;
   }
 
-  /** Monotonic version of the processor list (for downstream cache invalidation). */
-  get version(): number {
-    return this.processorVersion;
+  /** Register a terminal processor that runs last in {@link process}, after
+   * every user-supplied processor. Replaces any previously registered terminal
+   * processor. */
+  setFinalProcessor(processor: Processor): void {
+    this.finalProcessor = processor;
   }
 
   addProcessor(processor: Processor): void {
     this.processors.push(processor);
-    this.processorVersion++;
   }
 
   removeFilter(filter: Filter): void {
@@ -63,10 +65,7 @@ export class Pipeline {
 
   removeProcessor(processor: Processor): void {
     const i = this.processors.indexOf(processor);
-    if (i >= 0) {
-      this.processors.splice(i, 1);
-      this.processorVersion++;
-    }
+    if (i >= 0) this.processors.splice(i, 1);
   }
 
   setFormatter(formatter: Formatter): void {
@@ -112,6 +111,16 @@ export class Pipeline {
       // A processor may legitimately return `null` to drop the entry. Treat
       // any *other* falsy value (0, '', false) as a valid post-processed entry
       // and let it flow through — only `null` / `undefined` are drop signals.
+      if (current === null || current === undefined) {
+        return null;
+      }
+    }
+    if (this.finalProcessor) {
+      try {
+        current = this.finalProcessor(current);
+      } catch (err) {
+        this.onError?.(err, { phase: 'process', entry: original });
+      }
       if (current === null || current === undefined) {
         return null;
       }
