@@ -69,10 +69,7 @@ describe('unified redaction - bare keys (fast path)', () => {
   it('redacts bare key at any depth in context', () => {
     const p = new Pipeline();
     p.setFinalProcessor(createRedactProcessor(['password']));
-    const out = processed(
-      p,
-      entry({ context: { user: { password: 's3cr3t' } } }),
-    );
+    const out = processed(p, entry({ context: { user: { password: 's3cr3t' } } }));
     const ctx = out.context as Record<string, unknown>;
     const user = ctx.user as Record<string, unknown>;
     expect(user.password).toBe('[REDACTED]');
